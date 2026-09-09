@@ -4,22 +4,42 @@ Draw on your screen. Nothing leaves your Mac.
 
 Screen Draw is a native macOS overlay for live annotation: pen, highlighter, arrows, text, and a cursor halo. No account, no cloud, no screen recording.
 
-## Run
+## Install
 
 Requires macOS 13 or later and Xcode Command Line Tools.
 
 ```sh
 ./build-app.sh
-open ScreenDraw.app
+cp -R ScreenDraw.app /Applications/
+open /Applications/ScreenDraw.app
 ```
 
-On launch a compact toolbar appears near the bottom of the screen, a **Draw** item is added to the menu bar, and a yellow halo follows the pointer. Click **Draw**, then mark up anything on screen. Press **Esc** to stop.
+Use the copy in **/Applications**, not the one in this folder. Keep it in the Dock, and turn on **Launch at Login** in the menu-bar **Draw** menu so it comes back after reboot.
 
-The toolbar can be dragged. **✕** quits. Bring the toolbar back from the Dock icon or **Show Toolbar** in the menu bar.
+For TestFlight and the Mac App Store, open `ScreenDraw.xcodeproj` in **full Xcode** (not only Command Line Tools):
+
+1. `open ScreenDraw.xcodeproj`
+2. Select the **ScreenDraw** target → Signing & Capabilities
+3. Choose your Team (bundle ID is `com.northhaven.screendraw`)
+4. Product → Archive
+
+If `xcodebuild` says the developer directory is Command Line Tools, switch it once:
+
+```sh
+sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
+```
+
+Daily builds can still use `./build-app.sh`.
+
+There is no shortcut that *launches* Screen Draw. **⌃⌥D** only starts drawing once the app is already running.
+
+On launch a compact toolbar appears near the bottom of the screen, a **Draw** item is added to the menu bar, and a red halo follows the pointer. Click **Draw**, then mark up anything on screen. Press **Esc** to stop drawing.
+
+**✕** hides the toolbar; Screen Draw stays in the menu bar. **Show Toolbar** (or the Dock icon) brings it back. **Quit Screen Draw** in the menu actually quits.
 
 ## Controls
 
-- **⌃⌥D** — start or stop drawing (change this under **Drawing Shortcut…**)
+- **⌃⌥D** (Control + Option + D) — start or stop drawing (change this under **Drawing Shortcut…**)
 - **⌃⌥H** — toggle the cursor halo
 - **⌘Z** or **right-click** — undo
 - **⌘⇧C** — clear
@@ -31,7 +51,7 @@ Toolbar extras:
 - **Halo** — demonstration bubble around the pointer. Works with Draw off, so you can click through slides.
 - **Spotlight** — dims the rest of the screen except around the pointer. Does not record the display.
 - **Auto-fade** — strokes disappear after a few seconds
-- **Snap** — hold still after drawing a shape and it cleans up (lines, arrows, circles, boxes)
+- **Snap** — on by default. Draw a line, circle, oval, box, arrow, or polygon and release; the stroke is replaced with a clean shape. Hold still before releasing to preview the snap. Turn Snap off to keep every stroke freehand.
 
 Click with the **text** tool to type a label. Drag with the **arrow** tool to place an arrow. Freehand a shaft with a V at the end and snap will also turn it into an arrow.
 

@@ -2,7 +2,9 @@ import AppKit
 import Carbon.HIToolbox
 import ServiceManagement
 import UniformTypeIdentifiers
+#if canImport(ScreenDrawCore)
 import ScreenDrawCore
+#endif
 
 private let paletteColors: [(name: String, color: NSColor)] = [
     ("Red", .systemRed),
@@ -73,6 +75,36 @@ private func highlighterIcon() -> NSImage {
     return image
 }
 
+private enum BrandImage {
+    static func png(_ name: String) -> NSImage? {
+        if let named = NSImage(named: name) {
+            return named
+        }
+        if let url = Bundle.main.url(forResource: name, withExtension: "png"),
+           let image = NSImage(contentsOf: url) {
+            return image
+        }
+        return nil
+    }
+
+    static func template(_ name: String, pointSize: CGFloat) -> NSImage? {
+        guard let original = png(name), let image = original.copy() as? NSImage else {
+            return nil
+        }
+        image.isTemplate = true
+        image.size = NSSize(width: pointSize, height: pointSize)
+        return image
+    }
+
+    static func menuBarPencil() -> NSImage? {
+        template("MenuBarPencil", pointSize: 18)
+    }
+
+    static func toolbarPencil() -> NSImage? {
+        template("ToolbarPencil", pointSize: 16)
+    }
+}
+
 private func widthPreview(for width: CGFloat) -> NSImage {
     let image = NSImage(size: NSSize(width: 24, height: 16))
     image.lockFocus()
@@ -102,6 +134,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
     private var toolbar: ToolbarPanel!
     private var presentation: PresentationOverlay!
     private var statusItem: NSStatusItem!
+    private var aboutWindow: NSWindow?
 
     private var toggleItem: NSMenuItem!
     private var launchAtLoginItem: NSMenuItem!
@@ -194,6 +227,92 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func hideToolbar(_ sender: Any?) {
         toolbar.orderOut(nil)
+    }
+
+    @objc private func showAbout() {
+        if aboutWindow == nil {
+            aboutWindow = makeAboutWindow()
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        aboutWindow?.center()
+        aboutWindow?.makeKeyAndOrderFront(nil)
+        aboutWindow?.orderFrontRegardless()
+    }
+
+    private func makeAboutWindow() -> NSWindow {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 240),
+            styleMask: [.titled, .closable, .fullSizeContentView],
+            backing: .buffered,
+            defer: false
+        )
+        window.title = "About Screen Draw"
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.isMovableByWindowBackground = true
+        window.isReleasedWhenClosed = false
+        window.level = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 2)
+
+        func label(_ text: String, font: NSFont, color: NSColor = .labelColor) -> NSTextField {
+            let field = NSTextField(labelWithString: text)
+            field.font = font
+            field.textColor = color
+            field.alignment = .center
+            return field
+        }
+
+        let icon = NSImageView()
+        icon.image = NSApp.applicationIconImage
+        icon.imageScaling = .scaleProportionallyUpOrDown
+        icon.wantsLayer = true
+        icon.layer?.masksToBounds = true
+        icon.layer?.cornerCurve = .continuous
+        icon.layer?.cornerRadius = 18
+        icon.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            icon.widthAnchor.constraint(equalToConstant: 80),
+            icon.heightAnchor.constraint(equalToConstant: 80)
+        ])
+
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"
+        let copyright = Bundle.main.infoDictionary?["NSHumanReadableCopyright"] as? String
+            ?? "© 2026 North Haven LLC"
+
+        let blurb = NSTextField(wrappingLabelWithString: "Draw on your screen. Nothing leaves your Mac.")
+        blurb.font = .systemFont(ofSize: 12)
+        blurb.textColor = .secondaryLabelColor
+        blurb.alignment = .center
+        blurb.preferredMaxLayoutWidth = 264
+
+        let versionLabel = label("Version \(version)", font: .systemFont(ofSize: 12), color: .secondaryLabelColor)
+        let stack = NSStackView(views: [
+            icon,
+            label("Screen Draw", font: .systemFont(ofSize: 20, weight: .semibold)),
+            versionLabel,
+            blurb,
+            label(copyright, font: .systemFont(ofSize: 11), color: .tertiaryLabelColor)
+        ])
+        stack.orientation = .vertical
+        stack.alignment = .centerX
+        stack.spacing = 6
+        stack.setCustomSpacing(14, after: icon)
+        stack.setCustomSpacing(14, after: versionLabel)
+        stack.edgeInsets = NSEdgeInsets(top: 36, left: 28, bottom: 24, right: 28)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+
+        let content = NSView()
+        content.addSubview(stack)
+        window.contentView = content
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            stack.topAnchor.constraint(equalTo: content.topAnchor),
+            stack.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+            stack.widthAnchor.constraint(equalToConstant: 320)
+        ])
+        window.setContentSize(stack.fittingSize)
+        window.center()
+        return window
     }
 
     @objc private func undo() {
@@ -407,7 +526,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
     private func createToolbar() {
         toggleButton = NSButton(title: "Draw", target: self, action: #selector(toggleDrawingMode))
         toggleButton.bezelStyle = .rounded
-        toggleButton.image = NSImage(systemSymbolName: "pencil.tip", accessibilityDescription: nil)
+        toggleButton.image = BrandImage.toolbarPencil()
+            ?? NSImage(systemSymbolName: "pencil.tip", accessibilityDescription: nil)
         toggleButton.imagePosition = .imageLeading
         toggleButton.toolTip = "Start or stop drawing"
 
@@ -460,7 +580,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
 
         snapButton = iconButton(
             symbol: "square.on.circle",
-            tooltip: "Shape snapping — hold still to perfect a shape",
+            tooltip: "Shape snapping — draw a line, circle, or box and release; it cleans up",
             action: #selector(toggleShapeSnapping)
         )
         snapButton.setButtonType(.pushOnPushOff)
@@ -503,8 +623,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         )
         let closeButton = iconButton(
             symbol: "xmark",
-            tooltip: "Quit Screen Draw",
-            action: #selector(quit)
+            tooltip: "Hide toolbar — Screen Draw stays in the menu bar",
+            action: #selector(hideToolbar(_:))
         )
 
         let row = NSStackView(views: [
@@ -605,9 +725,20 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
     private func createMainMenu() {
         let appMenu = NSMenu()
         appMenu.addItem(
+            withTitle: "About Screen Draw",
+            action: #selector(showAbout),
+            keyEquivalent: ""
+        ).target = self
+        appMenu.addItem(.separator())
+        appMenu.addItem(
             withTitle: "Show Toolbar",
             action: #selector(showToolbar(_:)),
             keyEquivalent: "0"
+        ).target = self
+        appMenu.addItem(
+            withTitle: "Hide Toolbar",
+            action: #selector(hideToolbar(_:)),
+            keyEquivalent: ""
         ).target = self
         appMenu.addItem(.separator())
         appMenu.addItem(
@@ -631,7 +762,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
             button.setAccessibilityLabel("Screen Draw menu")
             button.title = "Draw"
             button.imagePosition = .imageLeading
-            if let image = NSImage(systemSymbolName: "pencil.tip", accessibilityDescription: "Screen Draw") {
+            if let image = BrandImage.menuBarPencil() {
+                button.image = image
+            } else if let image = NSImage(systemSymbolName: "pencil.tip", accessibilityDescription: "Screen Draw") {
                 image.isTemplate = true
                 button.image = image
             }
@@ -644,6 +777,11 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         showItem.target = self
         showItem.image = NSImage(systemSymbolName: "macwindow", accessibilityDescription: nil)
         menu.addItem(showItem)
+
+        let aboutItem = NSMenuItem(title: "About Screen Draw", action: #selector(showAbout), keyEquivalent: "")
+        aboutItem.target = self
+        aboutItem.image = NSImage(systemSymbolName: "info.circle", accessibilityDescription: nil)
+        menu.addItem(aboutItem)
         menu.addItem(.separator())
 
         toggleItem = NSMenuItem(title: "Start Drawing", action: #selector(toggleDrawingMode), keyEquivalent: "")
@@ -663,7 +801,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(textItem)
         menu.addItem(eraserItem)
 
-        snapItem = NSMenuItem(title: "Snap Shapes on Hold", action: #selector(toggleShapeSnapping), keyEquivalent: "")
+        snapItem = NSMenuItem(title: "Snap Shapes", action: #selector(toggleShapeSnapping), keyEquivalent: "")
         snapItem.target = self
         snapItem.image = NSImage(systemSymbolName: "square.on.circle", accessibilityDescription: nil)
         menu.addItem(snapItem)
@@ -939,10 +1077,15 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
 
         toggleButton?.title = drawingMode ? "Stop" : "Draw"
         toggleButton?.toolTip = "Start or stop drawing (\(Preferences.hotkeyDisplay))"
-        toggleButton?.image = NSImage(
-            systemSymbolName: drawingMode ? "pencil.slash" : "pencil.tip",
-            accessibilityDescription: nil
-        )
+        if drawingMode {
+            toggleButton?.image = NSImage(
+                systemSymbolName: "pencil.slash",
+                accessibilityDescription: nil
+            )
+        } else {
+            toggleButton?.image = BrandImage.toolbarPencil()
+                ?? NSImage(systemSymbolName: "pencil.tip", accessibilityDescription: nil)
+        }
         snapButton?.state = snapping ? .on : .off
         snapButton?.isEnabled = tool == .pen || tool == .highlighter
         haloButton?.state = halo ? .on : .off

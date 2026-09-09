@@ -1,6 +1,8 @@
 import AppKit
 import Carbon.HIToolbox
+#if canImport(ScreenDrawCore)
 import ScreenDrawCore
+#endif
 
 enum DrawingTool: Int {
     case pen = 0
@@ -279,9 +281,12 @@ final class DrawingView: NSView, NSTextFieldDelegate {
         }
 
         let kind: StrokeKind = tool == .highlighter ? .highlighter : .pen
-        if let snappedShape {
+        // Hold-still may already have a preview; otherwise snap on release so a circle
+        // does not require pausing on the last point.
+        let shape = snappedShape ?? recognizedShapeIfEnabled()
+        if let shape {
             state.add(
-                Stroke(points: activePoints, color: strokeColor, width: strokeWidth, shape: snappedShape, kind: kind)
+                Stroke(points: activePoints, color: strokeColor, width: strokeWidth, shape: shape, kind: kind)
             )
         } else if !activePoints.isEmpty {
             state.add(Stroke(points: activePoints, color: strokeColor, width: strokeWidth, kind: kind))
@@ -476,9 +481,14 @@ final class DrawingView: NSView, NSTextFieldDelegate {
 
     private func snapActiveStroke() {
         holdTimer = nil
-        guard isShapeSnappingEnabled, let shape = recognizer.recognize(activePoints) else { return }
+        guard let shape = recognizedShapeIfEnabled() else { return }
         snappedShape = shape
         needsDisplay = true
+    }
+
+    private func recognizedShapeIfEnabled() -> RecognizedShape? {
+        guard isShapeSnappingEnabled, tool == .pen || tool == .highlighter else { return nil }
+        return recognizer.recognize(activePoints)
     }
 
     // MARK: - Fade

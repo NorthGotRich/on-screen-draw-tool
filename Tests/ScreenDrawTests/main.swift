@@ -70,6 +70,16 @@ func testDrawingState() {
 
 // MARK: - Shape recognition
 
+func testBrandAssetFilesExist() {
+    let testsDir = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+    let root = testsDir.deletingLastPathComponent().deletingLastPathComponent()
+    let names = ["icon-1024.png", "icon-1024-light.png", "MenuBarPencil.png", "ToolbarPencil.png", "Wordmark.png"]
+    for name in names {
+        let url = root.appendingPathComponent("Resources").appendingPathComponent(name)
+        expect(FileManager.default.fileExists(atPath: url.path), "missing brand asset Resources/\(name)")
+    }
+}
+
 func testStraightLineSnapsToHorizontal() {
     var jitter = Jitter()
     let points = (0...40).map { step -> CGPoint in
@@ -757,6 +767,7 @@ func testFadeRemovesOnlyOldStrokes() {
 // MARK: - Run
 
 testDrawingState()
+testBrandAssetFilesExist()
 testStraightLineSnapsToHorizontal()
 testDiagonalLineKeepsItsAngle()
 testCircleBecomesEllipse()

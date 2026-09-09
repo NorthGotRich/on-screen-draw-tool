@@ -1,88 +1,203 @@
 #!/usr/bin/env swift
 import AppKit
 
-let size: CGFloat = 1024
-let image = NSImage(size: NSSize(width: size, height: size))
-image.lockFocus()
+/// Full-bleed 1024 Screen Draw icon.
+/// macOS applies the Dock squircle — do not pre-round the canvas.
 
-NSGraphicsContext.current?.imageInterpolation = .high
-NSGraphicsContext.current?.shouldAntialias = true
+let canvas: CGFloat = 1024
+let output = URL(
+    fileURLWithPath: CommandLine.arguments.count > 1
+        ? CommandLine.arguments[1]
+        : "icon-1024.png"
+)
 
-NSColor(srgbRed: 0.953, green: 0.894, blue: 0.769, alpha: 1).setFill()
-NSRect(x: 0, y: 0, width: size, height: size).fill()
-
-let center = CGPoint(x: size / 2, y: size / 2)
-let transform = NSAffineTransform()
-transform.translateX(by: center.x, yBy: center.y)
-transform.rotate(byDegrees: -48)
-transform.concat()
-
-func roundedRect(_ rect: NSRect, radius: CGFloat) -> NSBezierPath {
-    NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
+func srgb(_ hex: Int, _ alpha: CGFloat = 1) -> NSColor {
+    NSColor(
+        srgbRed: CGFloat((hex >> 16) & 0xFF) / 255,
+        green: CGFloat((hex >> 8) & 0xFF) / 255,
+        blue: CGFloat(hex & 0xFF) / 255,
+        alpha: alpha
+    )
 }
 
-let streak = NSBezierPath()
-streak.move(to: CGPoint(x: -40, y: -20))
-streak.line(to: CGPoint(x: 310, y: 18))
-streak.lineWidth = 54
-streak.lineCapStyle = .round
-NSColor(srgbRed: 0.96, green: 0.78, blue: 0.18, alpha: 0.72).setStroke()
-streak.stroke()
-
-let body = roundedRect(NSRect(x: -340, y: -46, width: 520, height: 92), radius: 18)
-NSColor(srgbRed: 0.35, green: 0.22, blue: 0.12, alpha: 1).setFill()
-body.fill()
-
-let wood = roundedRect(NSRect(x: 80, y: -46, width: 150, height: 92), radius: 8)
-NSColor(srgbRed: 0.83, green: 0.64, blue: 0.38, alpha: 1).setFill()
-wood.fill()
-
-let ferrule = roundedRect(NSRect(x: -188, y: -50, width: 78, height: 100), radius: 10)
-NSColor(srgbRed: 0.82, green: 0.68, blue: 0.22, alpha: 1).setFill()
-ferrule.fill()
-NSColor(srgbRed: 0.62, green: 0.5, blue: 0.12, alpha: 1).setStroke()
-let ferruleStroke = roundedRect(NSRect(x: -188, y: -50, width: 78, height: 100), radius: 10)
-ferruleStroke.lineWidth = 6
-ferruleStroke.stroke()
-for y in [-18, 0, 18] as [CGFloat] {
-    let groove = NSBezierPath()
-    groove.move(to: CGPoint(x: -180, y: y))
-    groove.line(to: CGPoint(x: -118, y: y))
-    groove.lineWidth = 3
-    NSColor(srgbRed: 0.62, green: 0.5, blue: 0.12, alpha: 0.7).setStroke()
-    groove.stroke()
-}
-
-let eraser = roundedRect(NSRect(x: -348, y: -46, width: 168, height: 92), radius: 22)
-NSColor(srgbRed: 0.91, green: 0.55, blue: 0.62, alpha: 1).setFill()
-eraser.fill()
-
-let tip = NSBezierPath()
-tip.move(to: CGPoint(x: 210, y: -46))
-tip.line(to: CGPoint(x: 210, y: 46))
-tip.line(to: CGPoint(x: 348, y: 0))
-tip.close()
-NSColor(srgbRed: 0.83, green: 0.64, blue: 0.38, alpha: 1).setFill()
-tip.fill()
-
-let lead = NSBezierPath()
-lead.move(to: CGPoint(x: 300, y: -16))
-lead.line(to: CGPoint(x: 300, y: 16))
-lead.line(to: CGPoint(x: 348, y: 0))
-lead.close()
-NSColor(srgbRed: 0.18, green: 0.16, blue: 0.14, alpha: 1).setFill()
-lead.fill()
-
-image.unlockFocus()
-
-guard let tiff = image.tiffRepresentation,
-      let rep = NSBitmapImageRep(data: tiff),
-      let png = rep.representation(using: .png, properties: [:])
-else {
-    fputs("Could not encode icon PNG\n", stderr)
+guard let rep = NSBitmapImageRep(
+    bitmapDataPlanes: nil,
+    pixelsWide: Int(canvas),
+    pixelsHigh: Int(canvas),
+    bitsPerSample: 8,
+    samplesPerPixel: 4,
+    hasAlpha: true,
+    isPlanar: false,
+    colorSpaceName: .deviceRGB,
+    bytesPerRow: 0,
+    bitsPerPixel: 0
+) else {
+    fputs("Could not create bitmap\n", stderr)
     exit(1)
 }
 
-let output = URL(fileURLWithPath: CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "icon-1024.png")
+rep.size = NSSize(width: canvas, height: canvas)
+NSGraphicsContext.saveGraphicsState()
+guard let context = NSGraphicsContext(bitmapImageRep: rep) else {
+    fputs("Could not create graphics context\n", stderr)
+    exit(1)
+}
+NSGraphicsContext.current = context
+NSGraphicsContext.current?.imageInterpolation = .high
+NSGraphicsContext.current?.shouldAntialias = true
+NSGraphicsContext.current?.cgContext.setShouldAntialias(true)
+NSGraphicsContext.current?.cgContext.setAllowsAntialiasing(true)
+
+let bounds = NSRect(x: 0, y: 0, width: canvas, height: canvas)
+
+let base = srgb(0x1C1C1E)
+let lift = srgb(0x242629)
+base.setFill()
+bounds.fill()
+
+let wash = NSGradient(colors: [lift.withAlphaComponent(0.55), .clear, srgb(0x000000, 0.18)])
+wash?.draw(in: bounds, relativeCenterPosition: NSPoint(x: -0.18, y: 0.22))
+
+let rim = NSBezierPath(rect: bounds.insetBy(dx: 1.25, dy: 1.25))
+rim.lineWidth = 2
+srgb(0xFFFFFF, 0.10).setStroke()
+rim.stroke()
+
+let inner = NSBezierPath(rect: bounds.insetBy(dx: 3.5, dy: 3.5))
+inner.lineWidth = 1
+srgb(0xFFFFFF, 0.06).setStroke()
+inner.stroke()
+
+NSGraphicsContext.current?.cgContext.saveGState()
+let center = CGPoint(x: canvas * 0.5 - 8, y: canvas * 0.5 + 10)
+NSGraphicsContext.current?.cgContext.translateBy(x: center.x, y: center.y)
+NSGraphicsContext.current?.cgContext.rotate(by: -44.0 * .pi / 180)
+
+let halfW: CGFloat = 64
+let rear: CGFloat = -392
+let shoulder: CGFloat = 236
+let neck: CGFloat = 332
+let tip: CGFloat = 428
+let graphiteStart: CGFloat = 354
+
+func pencilSilhouette(to graphite: Bool) -> NSBezierPath {
+    let path = NSBezierPath()
+    let end = graphite ? tip : graphiteStart
+    let endHalf: CGFloat = graphite ? 0 : 11
+    path.move(to: CGPoint(x: rear + halfW, y: halfW))
+    path.line(to: CGPoint(x: shoulder, y: halfW))
+    path.line(to: CGPoint(x: neck, y: 14))
+    if graphite {
+        path.line(to: CGPoint(x: tip, y: 0))
+        path.line(to: CGPoint(x: neck, y: -14))
+    } else {
+        path.line(to: CGPoint(x: end, y: endHalf))
+        path.line(to: CGPoint(x: end, y: -endHalf))
+    }
+    path.line(to: CGPoint(x: shoulder, y: -halfW))
+    path.line(to: CGPoint(x: rear + halfW, y: -halfW))
+    path.appendArc(
+        withCenter: CGPoint(x: rear + halfW, y: 0),
+        radius: halfW,
+        startAngle: 270,
+        endAngle: 90,
+        clockwise: true
+    )
+    path.close()
+    return path
+}
+
+let body = pencilSilhouette(to: false)
+let whole = pencilSilhouette(to: true)
+
+srgb(0xF5F5F7).setFill()
+body.fill()
+
+NSGraphicsContext.current?.saveGraphicsState()
+body.addClip()
+
+let shadowPlane = NSBezierPath()
+shadowPlane.move(to: CGPoint(x: rear - 20, y: -halfW - 4))
+shadowPlane.line(to: CGPoint(x: neck + 20, y: -halfW - 4))
+shadowPlane.line(to: CGPoint(x: neck + 20, y: -12))
+shadowPlane.line(to: CGPoint(x: rear - 20, y: -14))
+shadowPlane.close()
+srgb(0xC7C7CC).setFill()
+shadowPlane.fill()
+
+let lightPlane = NSBezierPath()
+lightPlane.move(to: CGPoint(x: rear - 20, y: halfW + 4))
+lightPlane.line(to: CGPoint(x: neck + 20, y: halfW + 4))
+lightPlane.line(to: CGPoint(x: neck + 20, y: 18))
+lightPlane.line(to: CGPoint(x: rear - 20, y: 20))
+lightPlane.close()
+srgb(0xFFFFFF).setFill()
+lightPlane.fill()
+
+let edge = NSBezierPath()
+edge.move(to: CGPoint(x: rear + 10, y: 21))
+edge.line(to: CGPoint(x: neck - 8, y: 19))
+edge.lineWidth = 3.0
+edge.lineCapStyle = .round
+srgb(0xFFFFFF, 0.72).setStroke()
+edge.stroke()
+
+NSGraphicsContext.current?.restoreGraphicsState()
+
+let taper = NSBezierPath()
+taper.move(to: CGPoint(x: shoulder - 2, y: halfW))
+taper.line(to: CGPoint(x: neck, y: 14))
+taper.line(to: CGPoint(x: graphiteStart, y: 10))
+taper.line(to: CGPoint(x: graphiteStart, y: -10))
+taper.line(to: CGPoint(x: neck, y: -14))
+taper.line(to: CGPoint(x: shoulder - 2, y: -halfW))
+taper.close()
+srgb(0xE8E5E1).setFill()
+taper.fill()
+
+let taperLight = NSBezierPath()
+taperLight.move(to: CGPoint(x: shoulder - 2, y: halfW))
+taperLight.line(to: CGPoint(x: neck, y: 14))
+taperLight.line(to: CGPoint(x: graphiteStart, y: 10))
+taperLight.line(to: CGPoint(x: graphiteStart, y: 1))
+taperLight.line(to: CGPoint(x: neck, y: 3))
+taperLight.line(to: CGPoint(x: shoulder - 2, y: 16))
+taperLight.close()
+srgb(0xF5F5F7).setFill()
+taperLight.fill()
+
+let graphite = NSBezierPath()
+graphite.move(to: CGPoint(x: graphiteStart, y: 10.5))
+graphite.line(to: CGPoint(x: tip, y: 0))
+graphite.line(to: CGPoint(x: graphiteStart, y: -10.5))
+graphite.close()
+srgb(0x3A3A3C).setFill()
+graphite.fill()
+
+let graphiteFace = NSBezierPath()
+graphiteFace.move(to: CGPoint(x: graphiteStart, y: 10.5))
+graphiteFace.line(to: CGPoint(x: tip, y: 0))
+graphiteFace.line(to: CGPoint(x: graphiteStart, y: 1.4))
+graphiteFace.close()
+srgb(0x555558).setFill()
+graphiteFace.fill()
+
+let seam = NSBezierPath()
+seam.move(to: CGPoint(x: graphiteStart, y: 10))
+seam.line(to: CGPoint(x: graphiteStart, y: -10))
+seam.lineWidth = 2.4
+srgb(0xC7C7CC, 0.9).setStroke()
+seam.stroke()
+
+_ = whole
+
+NSGraphicsContext.current?.cgContext.restoreGState()
+NSGraphicsContext.restoreGraphicsState()
+
+guard let png = rep.representation(using: .png, properties: [:]) else {
+    fputs("Could not encode PNG\n", stderr)
+    exit(1)
+}
+
 try png.write(to: output)
 print("Wrote \(output.path)")

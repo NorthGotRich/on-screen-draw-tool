@@ -1,5 +1,10 @@
 .build/
 ScreenDraw.app/
 Resources/AppIcon.iconset/
+Resources/AppIconDark.iconset/
+Resources/Assets.xcassets/
+Resources/IconPreview/
+xcuserdata/
+*.xcuserstate
 .DS_Store
 
