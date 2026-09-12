@@ -276,7 +276,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"
         let copyright = Bundle.main.infoDictionary?["NSHumanReadableCopyright"] as? String
-            ?? "© 2026 North Haven LLC"
+            ?? "© 2026 North"
 
         let blurb = NSTextField(wrappingLabelWithString: "Draw on your screen. Nothing leaves your Mac.")
         blurb.font = .systemFont(ofSize: 12)

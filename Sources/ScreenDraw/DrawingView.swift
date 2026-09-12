@@ -30,8 +30,20 @@ func bezierPath(for shape: RecognizedShape, width: CGFloat = 6) -> NSBezierPath 
         return path
     case let .rectangle(rect):
         return NSBezierPath(rect: rect)
-    case let .ellipse(rect):
-        return NSBezierPath(ovalIn: rect)
+    case let .ellipse(center, radii, rotation):
+        let path = NSBezierPath(
+            ovalIn: CGRect(
+                x: -radii.width,
+                y: -radii.height,
+                width: radii.width * 2,
+                height: radii.height * 2
+            )
+        )
+        var matrix = AffineTransform.identity
+        matrix.translate(x: center.x, y: center.y)
+        matrix.rotate(byRadians: rotation)
+        path.transform(using: matrix)
+        return path
     case let .polygon(corners):
         let path = NSBezierPath()
         guard let first = corners.first else { return path }
@@ -75,7 +87,17 @@ final class DrawingView: NSView, NSTextFieldDelegate {
     private let recognizer = ShapeRecognizer.default
     private var state = DrawingState()
     private var activePoints: [CGPoint] = []
-    private var snappedShape: RecognizedShape?
+    private var snapPhase: StrokeSnapPhase = .drawing
+    private var baseShape: RecognizedShape?
+    private var adjustedShape: RecognizedShape?
+    private var adjustPivot = CGPoint.zero
+    private var adjustStartDistance: CGFloat = 1
+    private var adjustStartAngle: CGFloat = 0
+    private var adjustCurrentScale: CGFloat = 1
+    private var adjustLastPoint: CGPoint?
+    private var adjustIsMoving = false
+    private var morphProgress: CGFloat = 1
+    private var morphTimer: Timer?
     private var previewArrow: (CGPoint, CGPoint)?
     private var holdTimer: Timer?
     private var fadeTimer: Timer?
@@ -83,10 +105,15 @@ final class DrawingView: NSView, NSTextFieldDelegate {
     private var trackingArea: NSTrackingArea?
     private var textField: NSTextField?
     private var editingOrigin = CGPoint.zero
+    private var rightClickDownPoint: CGPoint?
+    private var lastRightClickActionAt: Date?
+    private var selectedStrokeIndex: Int?
+    private var isDraggingSelection = false
+    private var dragLastPoint: CGPoint?
 
     private let eraserRadius: CGFloat = 22
-    private let holdDuration: TimeInterval = 0.28
-    private let holdMovementSlack: CGFloat = 6
+    private let holdDuration: TimeInterval = 0.35
+    private let morphDuration: TimeInterval = 0.15
 
     override var acceptsFirstResponder: Bool { true }
     var hasStrokes: Bool { !state.strokes.isEmpty }
@@ -105,19 +132,33 @@ final class DrawingView: NSView, NSTextFieldDelegate {
         dirtyRect.fill()
 
         let now = Date()
-        for stroke in state.strokes {
+        for (index, stroke) in state.strokes.enumerated() {
             let fade = opacity(for: stroke, now: now)
             guard fade > 0.01 else { continue }
             render(stroke, fade: fade)
+            if selectedStrokeIndex == index {
+                drawSelectionHighlight(for: stroke, fade: fade)
+            }
         }
 
-        if let snappedShape {
+        if let adjustedShape {
+            let shapeAlpha = morphProgress
+            let freehandAlpha = max(0, 1 - morphProgress)
+            if freehandAlpha > 0.02, !activePoints.isEmpty {
+                render(
+                    polyline(activePoints),
+                    color: strokeColor,
+                    width: strokeWidth,
+                    kind: tool == .highlighter ? .highlighter : .pen,
+                    fade: freehandAlpha
+                )
+            }
             render(
-                bezierPath(for: snappedShape, width: strokeWidth),
+                bezierPath(for: adjustedShape, width: strokeWidth),
                 color: strokeColor,
                 width: strokeWidth,
                 kind: tool == .highlighter ? .highlighter : .pen,
-                fade: 1
+                fade: shapeAlpha
             )
         } else if let previewArrow {
             render(
@@ -181,10 +222,25 @@ final class DrawingView: NSView, NSTextFieldDelegate {
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
         cancelHoldTimer()
-        snappedShape = nil
+        cancelMorph()
+        resetSnapState()
         previewArrow = nil
 
         let point = location(for: event)
+
+        if let index = selectedStrokeIndex,
+           state.strokes.indices.contains(index),
+           state.strokes[index].distance(to: point) <= state.strokes[index].pickRadius {
+            isDraggingSelection = true
+            dragLastPoint = point
+            needsDisplay = true
+            return
+        }
+
+        // Empty click (or miss on selection) clears selection and continues with the tool.
+        if selectedStrokeIndex != nil {
+            clearSelection()
+        }
 
         if tool == .text {
             commitTextIfNeeded()
@@ -214,12 +270,23 @@ final class DrawingView: NSView, NSTextFieldDelegate {
             return
         }
 
+        snapPhase = .drawing
         activePoints = [point]
         needsDisplay = true
     }
 
     override func mouseDragged(with event: NSEvent) {
         let point = location(for: event)
+
+        if isDraggingSelection, let index = selectedStrokeIndex, let last = dragLastPoint {
+            let delta = CGPoint(x: point.x - last.x, y: point.y - last.y)
+            if state.moveStroke(at: index, by: delta) {
+                dragLastPoint = point
+                needsDisplay = true
+                onStrokesChanged?()
+            }
+            return
+        }
 
         if tool == .eraser {
             movePointer(to: point)
@@ -236,20 +303,32 @@ final class DrawingView: NSView, NSTextFieldDelegate {
             return
         }
 
+        if snapPhase == .adjusting, let base = baseShape {
+            updateAdjustment(to: point, base: base)
+            needsDisplay = true
+            return
+        }
+
         guard let previous = activePoints.last else { return }
         let travelled = distance(previous, point)
         guard travelled > 1 else { return }
 
         activePoints.append(point)
-        if travelled > holdMovementSlack {
-            snappedShape = nil
-            scheduleHoldTimer()
-        }
+        // Restart on every sampled move so a pause at the end of a stroke still snaps.
+        scheduleHoldTimer()
         needsDisplay = true
     }
 
     override func mouseUp(with event: NSEvent) {
+        if isDraggingSelection {
+            isDraggingSelection = false
+            dragLastPoint = nil
+            needsDisplay = true
+            return
+        }
+
         cancelHoldTimer()
+        cancelMorph()
         let point = location(for: event)
 
         if tool == .eraser {
@@ -261,12 +340,16 @@ final class DrawingView: NSView, NSTextFieldDelegate {
 
         if tool == .arrow {
             if let start = previewArrow?.0, distance(start, point) > 8 {
+                let shape = EndpointSnap.snap(
+                    .arrow(from: start, to: point),
+                    onto: state.strokes
+                )
                 state.add(
                     Stroke(
                         points: [start, point],
                         color: strokeColor,
                         width: strokeWidth,
-                        shape: .arrow(from: start, to: point)
+                        shape: shape
                     )
                 )
                 onStrokesChanged?()
@@ -281,29 +364,82 @@ final class DrawingView: NSView, NSTextFieldDelegate {
         }
 
         let kind: StrokeKind = tool == .highlighter ? .highlighter : .pen
-        // Hold-still may already have a preview; otherwise snap on release so a circle
-        // does not require pausing on the last point.
-        let shape = snappedShape ?? recognizedShapeIfEnabled()
-        if let shape {
+        if StrokeCommitPolicy.shouldCommitShape(phase: snapPhase), let shape = adjustedShape {
+            let snapped = EndpointSnap.snap(shape, onto: state.strokes)
             state.add(
-                Stroke(points: activePoints, color: strokeColor, width: strokeWidth, shape: shape, kind: kind)
+                Stroke(points: activePoints, color: strokeColor, width: strokeWidth, shape: snapped, kind: kind)
             )
         } else if !activePoints.isEmpty {
             state.add(Stroke(points: activePoints, color: strokeColor, width: strokeWidth, kind: kind))
         }
 
-        snappedShape = nil
+        resetSnapState()
         activePoints.removeAll(keepingCapacity: true)
         needsDisplay = true
         onStrokesChanged?()
     }
 
-    override func rightMouseDown(with event: NSEvent) {
+    override func otherMouseDown(with event: NSEvent) {
+        window?.makeFirstResponder(self)
+        // Scroll-wheel click: select topmost stroke under the pointer (or clear).
         cancelHoldTimer()
-        snappedShape = nil
+        cancelMorph()
+        resetSnapState()
         previewArrow = nil
         activePoints.removeAll(keepingCapacity: true)
-        undo()
+        isDraggingSelection = false
+        dragLastPoint = nil
+
+        let point = location(for: event)
+        if let index = state.hitIndex(at: point) {
+            selectedStrokeIndex = index
+        } else {
+            selectedStrokeIndex = nil
+        }
+        needsDisplay = true
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        rightClickDownPoint = location(for: event)
+    }
+
+    override func rightMouseDragged(with event: NSEvent) {
+        // Travel is measured on up; keep the event from falling through.
+        _ = event
+    }
+
+    override func rightMouseUp(with event: NSEvent) {
+        let point = location(for: event)
+        let origin = rightClickDownPoint ?? point
+        rightClickDownPoint = nil
+
+        let travel = hypot(point.x - origin.x, point.y - origin.y)
+        let elapsed = lastRightClickActionAt.map { Date().timeIntervalSince($0) }
+        let hasInProgress =
+            !activePoints.isEmpty
+            || previewArrow != nil
+            || snapPhase == .adjusting
+
+        switch RightClickUndoPolicy.action(
+            hasInProgress: hasInProgress,
+            timeSinceLastAction: elapsed,
+            clickCount: event.clickCount,
+            travel: travel
+        ) {
+        case .ignore:
+            return
+        case .cancelInProgress:
+            cancelHoldTimer()
+            cancelMorph()
+            resetSnapState()
+            previewArrow = nil
+            activePoints.removeAll(keepingCapacity: true)
+            lastRightClickActionAt = Date()
+            needsDisplay = true
+        case .undoLast:
+            undo()
+            lastRightClickActionAt = Date()
+        }
     }
 
     override func menu(for event: NSEvent) -> NSMenu? { nil }
@@ -314,6 +450,19 @@ final class DrawingView: NSView, NSTextFieldDelegate {
                 cancelText()
                 return
             }
+            if snapPhase == .adjusting {
+                // Reject the snap and keep freehand for this stroke.
+                cancelHoldTimer()
+                cancelMorph()
+                resetSnapState()
+                snapPhase = .drawing
+                needsDisplay = true
+                return
+            }
+            if selectedStrokeIndex != nil {
+                clearSelection()
+                return
+            }
             onEscape?()
             return
         }
@@ -322,6 +471,7 @@ final class DrawingView: NSView, NSTextFieldDelegate {
 
     func undo() {
         commitTextIfNeeded()
+        clearSelection()
         state.undo()
         needsDisplay = true
         onStrokesChanged?()
@@ -329,10 +479,12 @@ final class DrawingView: NSView, NSTextFieldDelegate {
 
     func clear() {
         cancelHoldTimer()
+        cancelMorph()
         commitTextIfNeeded()
+        clearSelection()
         state.clear()
         activePoints.removeAll()
-        snappedShape = nil
+        resetSnapState()
         previewArrow = nil
         needsDisplay = true
         onStrokesChanged?()
@@ -373,6 +525,7 @@ final class DrawingView: NSView, NSTextFieldDelegate {
     // MARK: - Erasing
 
     private func erase(at point: CGPoint) {
+        clearSelection()
         guard state.eraseStrokes(near: point, radius: eraserRadius) > 0 else { return }
         needsDisplay = true
         onStrokesChanged?()
@@ -466,9 +619,10 @@ final class DrawingView: NSView, NSTextFieldDelegate {
     private func scheduleHoldTimer() {
         cancelHoldTimer()
         guard isShapeSnappingEnabled, tool == .pen || tool == .highlighter else { return }
+        guard snapPhase == .drawing else { return }
 
         let timer = Timer(timeInterval: holdDuration, repeats: false) { [weak self] _ in
-            self?.snapActiveStroke()
+            self?.enterAdjustingPhase()
         }
         RunLoop.current.add(timer, forMode: .common)
         holdTimer = timer
@@ -479,16 +633,118 @@ final class DrawingView: NSView, NSTextFieldDelegate {
         holdTimer = nil
     }
 
-    private func snapActiveStroke() {
+    private func enterAdjustingPhase() {
         holdTimer = nil
-        guard let shape = recognizedShapeIfEnabled() else { return }
-        snappedShape = shape
+        guard isShapeSnappingEnabled, tool == .pen || tool == .highlighter else { return }
+        guard let shape = recognizer.recognize(activePoints) else { return }
+
+        let pivot = shape.pivot
+        let pointer = activePoints.last ?? pivot
+        let dx = pointer.x - pivot.x
+        let dy = pointer.y - pivot.y
+        baseShape = shape
+        adjustedShape = shape
+        adjustPivot = pivot
+        adjustStartDistance = ShapeAdjustMath.startDistance(fromPointerToPivot: hypot(dx, dy))
+        adjustStartAngle = atan2(dy, dx)
+        adjustCurrentScale = 1
+        adjustLastPoint = pointer
+        adjustIsMoving = false
+        snapPhase = .adjusting
+        startMorph()
         needsDisplay = true
     }
 
-    private func recognizedShapeIfEnabled() -> RecognizedShape? {
-        guard isShapeSnappingEnabled, tool == .pen || tool == .highlighter else { return nil }
-        return recognizer.recognize(activePoints)
+    private func updateAdjustment(to point: CGPoint, base: RecognizedShape) {
+        let dx = point.x - adjustPivot.x
+        let dy = point.y - adjustPivot.y
+        let distance = hypot(dx, dy)
+        let zone = ShapeAdjustMath.moveZoneRadius(startDistance: adjustStartDistance)
+
+        if distance <= zone {
+            if !adjustIsMoving {
+                adjustIsMoving = true
+                if let current = adjustedShape {
+                    baseShape = current
+                    adjustedShape = current
+                    adjustPivot = current.pivot
+                }
+            }
+            if let last = adjustLastPoint {
+                let delta = CGPoint(x: point.x - last.x, y: point.y - last.y)
+                if let current = adjustedShape {
+                    let moved = current.translated(by: delta)
+                    adjustedShape = moved
+                    baseShape = moved
+                    adjustPivot = moved.pivot
+                }
+            }
+            adjustLastPoint = point
+            morphProgress = 1
+            return
+        }
+
+        if adjustIsMoving {
+            adjustIsMoving = false
+            if let current = adjustedShape {
+                baseShape = current
+                adjustPivot = current.pivot
+            }
+            let rdx = point.x - adjustPivot.x
+            let rdy = point.y - adjustPivot.y
+            adjustStartDistance = ShapeAdjustMath.startDistance(fromPointerToPivot: hypot(rdx, rdy))
+            adjustStartAngle = atan2(rdy, rdx)
+            adjustCurrentScale = 1
+        }
+
+        let scale = ShapeAdjustMath.clampedScale(
+            distance: max(1, distance),
+            startDistance: adjustStartDistance,
+            previousScale: adjustCurrentScale
+        )
+        let rotation = ShapeAdjustMath.dampedRotation(atan2(dy, dx) - adjustStartAngle)
+        let source = baseShape ?? base
+        adjustedShape = source.transformed(scale: scale, around: adjustPivot, rotation: rotation)
+        adjustCurrentScale = scale
+        adjustLastPoint = point
+        morphProgress = 1
+    }
+
+    private func resetSnapState() {
+        snapPhase = .drawing
+        baseShape = nil
+        adjustedShape = nil
+        morphProgress = 1
+        adjustCurrentScale = 1
+        adjustLastPoint = nil
+        adjustIsMoving = false
+    }
+
+    private func startMorph() {
+        cancelMorph()
+        morphProgress = 0
+        let started = Date()
+        let timer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] timer in
+            guard let self else {
+                timer.invalidate()
+                return
+            }
+            let t = Date().timeIntervalSince(started) / self.morphDuration
+            self.morphProgress = CGFloat(min(1, max(0, t)))
+            self.needsDisplay = true
+            if t >= 1 {
+                timer.invalidate()
+                self.morphTimer = nil
+            }
+        }
+        RunLoop.current.add(timer, forMode: .common)
+        morphTimer = timer
+    }
+
+    private func cancelMorph() {
+        morphTimer?.invalidate()
+        morphTimer = nil
+        morphProgress = 1
     }
 
     // MARK: - Fade
@@ -506,6 +762,9 @@ final class DrawingView: NSView, NSTextFieldDelegate {
 
     private func tickFade() {
         if state.removeExpired(olderThan: Preferences.fadeDuration) > 0 {
+            if let index = selectedStrokeIndex, !state.strokes.indices.contains(index) {
+                clearSelection()
+            }
             onStrokesChanged?()
         }
         needsDisplay = true
@@ -520,6 +779,39 @@ final class DrawingView: NSView, NSTextFieldDelegate {
     }
 
     // MARK: - Rendering
+
+    private func clearSelection() {
+        selectedStrokeIndex = nil
+        isDraggingSelection = false
+        dragLastPoint = nil
+        needsDisplay = true
+    }
+
+    private func drawSelectionHighlight(for stroke: Stroke, fade: CGFloat) {
+        let path: NSBezierPath
+        if stroke.kind == .text {
+            let frame = stroke.textFrame.insetBy(dx: -4, dy: -3)
+            if frame.isNull || frame.isEmpty { return }
+            path = NSBezierPath(roundedRect: frame, xRadius: 3, yRadius: 3)
+        } else if let shape = stroke.shape {
+            path = bezierPath(for: shape, width: stroke.width)
+        } else {
+            path = polyline(stroke.points)
+        }
+        guard !path.isEmpty else { return }
+
+        let halo = path.copy() as? NSBezierPath ?? path
+        let dash: [CGFloat] = [5, 4]
+        halo.setLineDash(dash, count: dash.count, phase: 0)
+        halo.lineWidth = max(stroke.width + 4, 8)
+        halo.lineCapStyle = .round
+        halo.lineJoinStyle = .round
+        NSColor.white.withAlphaComponent(0.85 * fade).setStroke()
+        halo.stroke()
+        NSColor.black.withAlphaComponent(0.35 * fade).setStroke()
+        halo.lineWidth = max(stroke.width + 2, 6)
+        halo.stroke()
+    }
 
     private func render(_ stroke: Stroke, fade: CGFloat) {
         if stroke.kind == .text, let text = stroke.text, let origin = stroke.points.first {

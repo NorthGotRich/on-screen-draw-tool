@@ -42,6 +42,7 @@ On launch a compact toolbar appears near the bottom of the screen, a **Draw** it
 - **⌃⌥D** (Control + Option + D) — start or stop drawing (change this under **Drawing Shortcut…**)
 - **⌃⌥H** — toggle the cursor halo
 - **⌘Z** or **right-click** — undo
+- **Middle-click** (scroll wheel) — select a stroke; **left-drag** to move it; click empty space or **Esc** to deselect
 - **⌘⇧C** — clear
 - **⌘⇧S** — export a transparent PNG of the annotations only
 - **P / H / A / T / E** — pen, highlighter, arrow, text, eraser while drawing
@@ -51,9 +52,11 @@ Toolbar extras:
 - **Halo** — demonstration bubble around the pointer. Works with Draw off, so you can click through slides.
 - **Spotlight** — dims the rest of the screen except around the pointer. Does not record the display.
 - **Auto-fade** — strokes disappear after a few seconds
-- **Snap** — on by default. Draw a line, circle, oval, box, arrow, or polygon and release; the stroke is replaced with a clean shape. Hold still before releasing to preview the snap. Turn Snap off to keep every stroke freehand.
+- **Snap** — on by default (GoodNotes-style). Draw a shape, then **hold still** (~⅓ second) without releasing. The stroke morphs into a clean shape; keep holding and **drag to scale or rotate**, then release to commit. Lift without holding and the stroke stays freehand.
 
-Click with the **text** tool to type a label. Drag with the **arrow** tool to place an arrow. Freehand a shaft with a V at the end and snap will also turn it into an arrow.
+  Recognizes: **circles, ovals, triangles, boxes/squares, lines, arrows, and open polylines** (e.g. `L` / `[`). Open shapes also snap their ends to nearby existing corners within ~14pt. Press **Esc** while adjusting to reject the snap and keep freehand. Turn Snap off to disable recognition entirely.
+
+Click with the **text** tool to type a label. Drag with the **arrow** tool to place an arrow. Freehand a shaft with a V at the end, then hold to snap it into an arrow.
 
 ## Privacy
 

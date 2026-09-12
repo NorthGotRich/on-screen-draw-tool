@@ -6,7 +6,8 @@ public enum RecognizedShape: Equatable {
     case line(from: CGPoint, to: CGPoint)
     case arrow(from: CGPoint, to: CGPoint)
     case rectangle(CGRect)
-    case ellipse(CGRect)
+    /// Ellipse with semi-axes `radii` and rotation in radians about `center`.
+    case ellipse(center: CGPoint, radii: CGSize, rotation: CGFloat)
     /// A closed polygon such as a triangle, described by its corners.
     case polygon([CGPoint])
     /// An open run of straight segments, such as an "L" or a "[" bracket.
@@ -56,7 +57,7 @@ public struct ShapeRecognizer {
 
     /// Closed-shape fit limits, each a mean deviation over the diagonal.
     public var circleTolerance: CGFloat = 0.075
-    public var ellipseTolerance: CGFloat = 0.075
+    public var ellipseTolerance: CGFloat = 0.09
     public var rectangleTolerance: CGFloat = 0.07
 
     /// Caps on a fit's 90th-percentile residual, over the diagonal. The mean alone lets
@@ -64,10 +65,12 @@ public struct ShapeRecognizer {
     /// oval band, slip through once the mean tolerances are loose enough to be usefully
     /// sensitive. A high percentile catches those while staying immune to one stray wobble.
     public var circleSpreadTolerance: CGFloat = 0.06
-    public var shapeSpreadTolerance: CGFloat = 0.075
+    public var shapeSpreadTolerance: CGFloat = 0.09
 
     /// Fraction of a full turn a stroke must cover before it can snap to a circle.
     public var circleCoverage: CGFloat = 0.68
+    /// Ovals may leave a slightly larger gap than circles and still snap when coverage is high.
+    public var ovalCoverage: CGFloat = 0.62
     /// Favour a true circle unless an ellipse fits clearly better.
     public var circlePreference: CGFloat = 1.25
 
@@ -75,28 +78,43 @@ public struct ShapeRecognizer {
     public var cornerTolerance: CGFloat = 0.03
     /// Straightness required of each segment, relative to that segment's length. Loose enough for
     /// a shaky hand; it is the bow check below, not this one, that rules out smooth curves.
-    public var segmentRMSTolerance: CGFloat = 0.04
+    public var segmentRMSTolerance: CGFloat = 0.045
     /// A run may bow by this much of its length before it counts as curved rather than straight.
-    public var bowTolerance: CGFloat = 0.012
+    public var bowTolerance: CGFloat = 0.014
     /// ...or by this share of its own wobble, which tolerates a slight bias on a clean run.
-    public var bowShare: CGFloat = 0.6
+    public var bowShare: CGFloat = 0.65
 
     /// Smallest turn at an interior corner, in degrees, for it to count as a real corner.
-    public var minimumCornerAngle: CGFloat = 13
+    public var minimumCornerAngle: CGFloat = 11
     public var maximumCorners = 9
     /// Shortest run that counts as its own segment, as a share of the diagonal. Small enough to
     /// keep the short edges of a many-sided polygon or a zig-zag.
-    public var minimumSegmentShare: CGFloat = 0.06
+    public var minimumSegmentShare: CGFloat = 0.055
 
     /// Lines and segments within this many degrees of an axis are snapped flat.
     public var axisSnapDegrees: CGFloat = 8
+    /// Target spacing for arc-length resampling before fitting.
+    public var resampleSpacing: CGFloat = 2.5
+    /// Side-length ratio within which a quadrilateral is treated as a square/rectangle pair.
+    public var sideEqualityTolerance: CGFloat = 0.14
+    /// Corner angle may differ from 90° by this many degrees and still regularize to a rectangle.
+    public var rightAngleTolerance: CGFloat = 16
+    /// Two sides of a triangle may differ by this fraction and still count as an isosceles pair.
+    public var isoscelesTolerance: CGFloat = 0.16
+    /// Endpoint gap (over diagonal) that still closes a 3-corner stroke into a triangle.
+    public var triangleClosingTolerance: CGFloat = 0.55
+    /// Ellipse aspect at or above this stays an oval; below it collapses to a true circle.
+    public var circleOvalAspectThreshold: CGFloat = 1.18
+    /// Circle residual peak/mean above this with four angular spikes means "corners", not a circle.
+    public var circleCornerPeakRatio: CGFloat = 3.4
 
     public static let `default` = ShapeRecognizer()
 
     public init() {}
 
     public func recognize(_ rawPoints: [CGPoint]) -> RecognizedShape? {
-        let points = Self.removingDuplicates(rawPoints)
+        let deduped = Self.removingDuplicates(rawPoints)
+        let points = Self.resample(deduped, spacing: resampleSpacing)
         guard points.count >= minimumPointCount,
               let first = points.first,
               let last = points.last
@@ -110,7 +128,8 @@ public struct ShapeRecognizer {
             return line
         }
 
-        if let arrow = fitArrow(points) {
+        // Arrow wings are easier to see on the denser original samples when available.
+        if let arrow = fitArrow(points.count >= 12 ? points : deduped) {
             return arrow
         }
 
@@ -118,28 +137,51 @@ public struct ShapeRecognizer {
 
         var candidates: [(shape: RecognizedShape, error: CGFloat, isCircle: Bool)] = []
 
-        // A circle only needs to cover most of a turn, so nearly-closed loops still snap.
         if let fit = fitCircle(points) {
-            let residuals = Self.summarize(circleResiduals(points, center: fit.center, radius: fit.radius))
-            let error = residuals.mean / diagonal
+            let residuals = circleResiduals(points, center: fit.center, radius: fit.radius)
+            let summary = Self.summarize(residuals)
+            let error = summary.mean / diagonal
             let coverage = Self.angularCoverage(points, about: fit.center)
+            let cornered = hasCornerEvidence(
+                points,
+                center: fit.center,
+                radius: fit.radius,
+                residuals: residuals
+            )
             if coverage >= circleCoverage * 2 * .pi,
-               residuals.spread <= circleSpreadTolerance * diagonal {
-                let bounds = CGRect(
-                    x: fit.center.x - fit.radius,
-                    y: fit.center.y - fit.radius,
-                    width: fit.radius * 2,
-                    height: fit.radius * 2
-                )
-                candidates.append((.ellipse(bounds), error, true))
+               summary.spread <= circleSpreadTolerance * diagonal,
+               !cornered {
+                candidates.append((
+                    .ellipse(
+                        center: fit.center,
+                        radii: CGSize(width: fit.radius, height: fit.radius),
+                        rotation: 0
+                    ),
+                    error,
+                    true
+                ))
             }
         }
 
         if isClosed {
-            if let bounds = fitEllipse(points, center: Self.centroid(of: points)) {
-                let fit = Self.summarize(ellipseResiduals(points, in: bounds))
+            if let ellipse = fitRotatedEllipse(points) {
+                let shape = normalizedEllipse(ellipse)
+                let fit = Self.summarize(
+                    ellipseResiduals(
+                        points,
+                        center: ellipse.center,
+                        radii: ellipse.radii,
+                        rotation: ellipse.rotation
+                    )
+                )
                 if fit.spread <= shapeSpreadTolerance * diagonal {
-                    candidates.append((.ellipse(bounds), fit.mean / diagonal, false))
+                    let isCircle: Bool
+                    if case let .ellipse(_, radii, _) = shape {
+                        isCircle = Self.aspect(of: radii) < circleOvalAspectThreshold
+                    } else {
+                        isCircle = false
+                    }
+                    candidates.append((shape, fit.mean / diagonal, isCircle))
                 }
             }
 
@@ -147,25 +189,353 @@ public struct ShapeRecognizer {
             if fit.spread <= shapeSpreadTolerance * diagonal {
                 candidates.append((.rectangle(box), fit.mean / diagonal, false))
             }
+        } else if let ellipse = fitRotatedEllipse(points) {
+            let fit = Self.summarize(
+                ellipseResiduals(
+                    points,
+                    center: ellipse.center,
+                    radii: ellipse.radii,
+                    rotation: ellipse.rotation
+                )
+            )
+            let coverage = Self.angularCoverage(points, about: ellipse.center)
+            let aspect = Self.aspect(of: ellipse.radii)
+            if aspect >= circleOvalAspectThreshold,
+               coverage >= ovalCoverage * 2 * .pi,
+               fit.spread <= shapeSpreadTolerance * diagonal,
+               fit.mean / diagonal <= ellipseTolerance {
+                candidates.append((
+                    .ellipse(center: ellipse.center, radii: ellipse.radii, rotation: ellipse.rotation),
+                    fit.mean / diagonal,
+                    false
+                ))
+            }
         }
 
         let best = bestCandidate(candidates)
 
-        // An axis-aligned box is both common and unambiguous, so take it directly.
-        if case .rectangle = best {
+        if case .rectangle? = best {
+            if let oval = preferredOval(in: candidates) {
+                return oval
+            }
             return best
         }
 
-        // Otherwise prefer a straight-segment fit when one validates: a smooth curve can never
-        // pass the segment checks, while corner-heavy outlines such as a rotated square score
-        // deceptively well against an ellipse.
+        // Triangles, boxes, and polylines override a soft circle/ellipse when they fit.
+        if let segments = resolveSegments(points, diagonal: diagonal, isClosed: isClosed) {
+            return segments
+        }
+
+        return best
+    }
+
+    /// Segment fit with near-closed triangle/box promotion (open 3–4 corner runs become polygons).
+    private func resolveSegments(
+        _ points: [CGPoint],
+        diagonal: CGFloat,
+        isClosed: Bool
+    ) -> RecognizedShape? {
         if let segments = fitSegments(points, diagonal: diagonal, isClosed: isClosed) {
             if case let .polyline(corners) = segments, let arrow = arrowFromCorners(corners) {
                 return arrow
             }
-            return segments
+            return regularize(closeIfTriangle(segments, diagonal: diagonal))
         }
-        return best
+
+        // Retry as closed when the gap is still plausible for a hand-drawn triangle/box.
+        // Only keep 3–4 corner results so an open circular arc is not forced into an n-gon.
+        if !isClosed,
+           let first = points.first,
+           let last = points.last,
+           Self.distance(first, last) <= triangleClosingTolerance * diagonal,
+           let segments = fitSegments(points, diagonal: diagonal, isClosed: true) {
+            switch segments {
+            case let .polygon(corners) where corners.count == 3 || corners.count == 4:
+                return regularize(segments)
+            default:
+                break
+            }
+        }
+
+        // Dedicated triangle fallback: looser gates for rounded corners / bowed sides.
+        if let triangle = fitTriangle(points, diagonal: diagonal) {
+            return regularize(triangle)
+        }
+
+        return nil
+    }
+
+    /// Looser 3-side fit used when generic `fitSegments` rejects a hand-drawn triangle.
+    private func fitTriangle(_ points: [CGPoint], diagonal: CGFloat) -> RecognizedShape? {
+        let rmsTolerance = segmentRMSTolerance * 1.4
+        let bowLimit = bowTolerance * 1.4
+        let minimumSegment = max(10, 0.04 * diagonal)
+        let intersectionLimit = 0.45 * diagonal
+        let simplifyFactors: [CGFloat] = [1, 1.6, 2.2]
+
+        for factor in simplifyFactors {
+            let tolerance = cornerTolerance * factor * diagonal
+            if let open = fitTriangleRuns(
+                points,
+                isClosed: false,
+                simplifyTolerance: tolerance,
+                minimumSegment: minimumSegment,
+                rmsTolerance: rmsTolerance,
+                bowLimit: bowLimit,
+                intersectionLimit: intersectionLimit
+            ) {
+                if let closed = closeTriangleCandidate(open, diagonal: diagonal),
+                   Self.isValidTriangle(closed, diagonal: diagonal) {
+                    return .polygon(closed)
+                }
+            }
+
+            let gapOK: Bool = {
+                guard let first = points.first, let last = points.last else { return false }
+                return Self.distance(first, last) <= triangleClosingTolerance * diagonal
+            }()
+            if gapOK,
+               let closed = fitTriangleRuns(
+                   points,
+                   isClosed: true,
+                   simplifyTolerance: tolerance,
+                   minimumSegment: minimumSegment,
+                   rmsTolerance: rmsTolerance,
+                   bowLimit: bowLimit,
+                   intersectionLimit: intersectionLimit
+               ),
+               case let .polygon(corners) = closed,
+               Self.isValidTriangle(corners, diagonal: diagonal) {
+                return .polygon(corners)
+            }
+        }
+
+        return nil
+    }
+
+    /// Extract a 3-gon from an open polyline candidate when the free ends nearly meet.
+    private func closeTriangleCandidate(_ shape: RecognizedShape, diagonal: CGFloat) -> [CGPoint]? {
+        switch shape {
+        case let .polygon(corners) where corners.count == 3:
+            return corners
+        case let .polyline(corners):
+            guard let first = corners.first, let last = corners.last else { return nil }
+            guard Self.distance(first, last) <= triangleClosingTolerance * diagonal else { return nil }
+            if corners.count == 4 {
+                return [corners[0], corners[1], corners[2]]
+            }
+            if corners.count == 3 {
+                return corners
+            }
+            return nil
+        default:
+            return nil
+        }
+    }
+
+    private static func isValidTriangle(_ corners: [CGPoint], diagonal: CGFloat) -> Bool {
+        guard corners.count == 3 else { return false }
+        let area = abs(
+            (corners[1].x - corners[0].x) * (corners[2].y - corners[0].y)
+                - (corners[2].x - corners[0].x) * (corners[1].y - corners[0].y)
+        ) / 2
+        guard area >= 0.02 * diagonal * diagonal else { return false }
+
+        for index in 0..<3 {
+            let previous = corners[(index + 2) % 3]
+            let current = corners[index]
+            let next = corners[(index + 1) % 3]
+            // turnAngle is 0 when collinear; real triangle corners turn well past that.
+            guard Self.turnAngle(previous, current, next) >= 12 else { return false }
+        }
+        return true
+    }
+
+    private func fitTriangleRuns(
+        _ points: [CGPoint],
+        isClosed: Bool,
+        simplifyTolerance: CGFloat,
+        minimumSegment: CGFloat,
+        rmsTolerance: CGFloat,
+        bowLimit: CGFloat,
+        intersectionLimit: CGFloat
+    ) -> RecognizedShape? {
+        var working = points
+        if isClosed, let first = points.first, let last = points.last,
+           Self.distance(first, last) > minimumSegment {
+            working.append(first)
+        }
+
+        let indices = mergingRoundedCorners(
+            Self.simplifyIndices(working, tolerance: simplifyTolerance),
+            in: working,
+            shorterThan: minimumSegment
+        )
+
+        let runCount = indices.count - 1
+        // Open triangle: 3 sides (start + 2 bends + end). Closed: 3 sides.
+        guard runCount == 3 else { return nil }
+
+        var axes: [Axis] = []
+        for index in 0..<runCount {
+            let lower = indices[index]
+            let upper = indices[index + 1]
+            let chord = Self.distance(working[lower], working[upper])
+            guard chord >= minimumSegment else { return nil }
+
+            let trim = max(1, (upper - lower) / 7)
+            let core = (upper - lower) > (2 * trim + 2)
+                ? working[(lower + trim)...(upper - trim)]
+                : working[lower...upper]
+
+            let axis = fitAxis(core)
+            var squaredSum: CGFloat = 0
+            for point in core {
+                let deviation = Self.offset(of: point, from: axis)
+                squaredSum += deviation * deviation
+            }
+            let rms = sqrt(squaredSum / CGFloat(core.count))
+            guard rms <= rmsTolerance * chord else { return nil }
+
+            guard let bow = Self.bow(of: core) else { return nil }
+            guard bow.offset <= bowLimit * chord || bow.offset <= bowShare * bow.rms else {
+                return nil
+            }
+            axes.append(axis)
+        }
+
+        let turns = isClosed ? Array(0..<runCount) : Array(1..<runCount)
+        for index in turns {
+            let previous = axes[(index + runCount - 1) % runCount].direction
+            let current = axes[index].direction
+            let cross = abs(previous.x * current.y - previous.y * current.x)
+            let dot = abs(previous.x * current.x + previous.y * current.y)
+            let degrees = atan2(cross, dot) * 180 / .pi
+            guard degrees >= minimumCornerAngle else { return nil }
+        }
+
+        if isClosed {
+            var corners: [CGPoint] = []
+            for index in 0..<runCount {
+                let previous = axes[(index + runCount - 1) % runCount]
+                guard let corner = Self.intersection(previous, axes[index]),
+                      Self.distance(corner, working[indices[index]]) <= intersectionLimit
+                else { return nil }
+                corners.append(corner)
+            }
+            return .polygon(corners)
+        }
+
+        guard let first = working.first, let last = working.last else { return nil }
+        var corners: [CGPoint] = [Self.projection(of: first, onto: axes[0])]
+        for index in 1..<runCount {
+            guard let corner = Self.intersection(axes[index - 1], axes[index]),
+                  Self.distance(corner, working[indices[index]]) <= intersectionLimit
+            else { return nil }
+            corners.append(corner)
+        }
+        corners.append(Self.projection(of: last, onto: axes[runCount - 1]))
+        return .polyline(corners)
+    }
+
+    /// Open polylines that are clearly a triangle get closed into a 3-gon.
+    private func closeIfTriangle(_ shape: RecognizedShape, diagonal: CGFloat) -> RecognizedShape {
+        guard case let .polyline(corners) = shape else { return shape }
+
+        // start + two bends + end  →  four points describing three sides
+        if corners.count == 4,
+           let first = corners.first,
+           let last = corners.last,
+           Self.distance(first, last) <= triangleClosingTolerance * diagonal {
+            return .polygon([corners[0], corners[1], corners[2]])
+        }
+
+        // Already three corners whose free ends nearly meet
+        if corners.count == 3,
+           let first = corners.first,
+           let last = corners.last,
+           Self.distance(first, last) <= triangleClosingTolerance * diagonal {
+            return .polygon(corners)
+        }
+
+        return shape
+    }
+
+    /// Collapse near-round ellipses to true circles.
+    private func normalizedEllipse(
+        _ ellipse: (center: CGPoint, radii: CGSize, rotation: CGFloat)
+    ) -> RecognizedShape {
+        let aspect = Self.aspect(of: ellipse.radii)
+        if aspect < circleOvalAspectThreshold {
+            let radius = (ellipse.radii.width + ellipse.radii.height) / 2
+            return .ellipse(
+                center: ellipse.center,
+                radii: CGSize(width: radius, height: radius),
+                rotation: 0
+            )
+        }
+        return .ellipse(center: ellipse.center, radii: ellipse.radii, rotation: ellipse.rotation)
+    }
+
+    private static func aspect(of radii: CGSize) -> CGFloat {
+        max(radii.width, radii.height) / max(0.001, min(radii.width, radii.height))
+    }
+
+    /// True when radial residuals spike in roughly four angular sectors (a box, not a circle).
+    private func hasCornerEvidence(
+        _ points: [CGPoint],
+        center: CGPoint,
+        radius: CGFloat,
+        residuals: [CGFloat]
+    ) -> Bool {
+        guard radius > 0, points.count == residuals.count, !residuals.isEmpty else { return false }
+
+        let mean = residuals.reduce(0, +) / CGFloat(residuals.count)
+        guard mean > 0 else { return false }
+        let peak = residuals.max() ?? 0
+        guard peak >= circleCornerPeakRatio * mean else { return false }
+
+        // Bin residuals by angle; a box lights up four roughly orthogonal sectors.
+        var bins = [CGFloat](repeating: 0, count: 8)
+        var counts = [CGFloat](repeating: 0, count: 8)
+        for (point, residual) in zip(points, residuals) {
+            let angle = atan2(point.y - center.y, point.x - center.x)
+            var normalized = angle / (2 * .pi)
+            if normalized < 0 { normalized += 1 }
+            let index = min(7, Int(normalized * 8))
+            bins[index] = max(bins[index], residual)
+            counts[index] += 1
+        }
+        let activePeaks = bins.enumerated().filter {
+            counts[$0.offset] > 0 && $0.element >= circleCornerPeakRatio * mean
+        }.map(\.offset)
+
+        // Need four peaks and at least one opposite pair — noisy circles rarely meet both.
+        guard activePeaks.count >= 4 else { return false }
+        return activePeaks.contains { activePeaks.contains(($0 + 4) % 8) }
+    }
+
+    /// When a rectangle and an oval both look plausible, keep the oval if it is clearly elongated.
+    private func preferredOval(
+        in candidates: [(shape: RecognizedShape, error: CGFloat, isCircle: Bool)]
+    ) -> RecognizedShape? {
+        let rectError = candidates.first(where: {
+            if case .rectangle = $0.shape { return true }
+            return false
+        })?.error ?? .greatestFiniteMagnitude
+
+        var bestOval: (shape: RecognizedShape, error: CGFloat)?
+        for candidate in candidates where !candidate.isCircle {
+            guard case let .ellipse(_, radii, _) = candidate.shape else { continue }
+            guard Self.aspect(of: radii) >= circleOvalAspectThreshold,
+                  candidate.error <= ellipseTolerance
+            else { continue }
+            if bestOval == nil || candidate.error < bestOval!.error {
+                bestOval = (candidate.shape, candidate.error)
+            }
+        }
+        guard let oval = bestOval, oval.error <= rectError * 1.4 else { return nil }
+        return oval.shape
     }
 
     private func bestCandidate(
@@ -179,14 +549,40 @@ public struct ShapeRecognizer {
             }
         }
 
-        let viable = candidates.filter { $0.error <= tolerance(for: $0) }
+        var viable = candidates.filter { $0.error <= tolerance(for: $0) }
+
+        // Soft ovals that are nearly round become circles so they don't steal true circles.
+        viable = viable.map { candidate in
+            guard !candidate.isCircle,
+                  case let .ellipse(center, radii, _) = candidate.shape,
+                  Self.aspect(of: radii) < circleOvalAspectThreshold
+            else { return candidate }
+            let radius = (radii.width + radii.height) / 2
+            return (
+                .ellipse(center: center, radii: CGSize(width: radius, height: radius), rotation: 0),
+                candidate.error,
+                true
+            )
+        }
+
         guard let lowest = viable.min(by: { $0.error < $1.error }) else { return nil }
 
+        let circle = viable.first(where: { $0.isCircle })
+
         // Prefer a true circle when it is competitive with the best other fit.
-        if let circle = viable.first(where: { $0.isCircle }),
+        if let circle,
            circle.error <= lowest.error * circlePreference {
+            // Prefer rectangle over a soft circle when the bbox is boxy.
+            if let rect = viable.first(where: {
+                if case .rectangle = $0.shape { return true }
+                return false
+            }),
+               rect.error <= circle.error * 1.15 {
+                return rect.shape
+            }
             return circle.shape
         }
+
         return lowest.shape
     }
 
@@ -671,18 +1067,36 @@ public struct ShapeRecognizer {
         return (center, radius)
     }
 
-    /// Least-squares axis-aligned ellipse about a fixed centre: solves A·u + B·v = 1.
-    private func fitEllipse(_ points: [CGPoint], center: CGPoint) -> CGRect? {
-        var suu: CGFloat = 0, suv: CGFloat = 0, svv: CGFloat = 0, su: CGFloat = 0, sv: CGFloat = 0
-
+    /// PCA-aligned ellipse: rotate into principal axes, then fit an axis-aligned ellipse there.
+    private func fitRotatedEllipse(
+        _ points: [CGPoint]
+    ) -> (center: CGPoint, radii: CGSize, rotation: CGFloat)? {
+        let center = Self.centroid(of: points)
+        var sxx: CGFloat = 0, syy: CGFloat = 0, sxy: CGFloat = 0
         for point in points {
-            let u = (point.x - center.x) * (point.x - center.x)
-            let v = (point.y - center.y) * (point.y - center.y)
-            suu += u * u
-            suv += u * v
-            svv += v * v
-            su += u
-            sv += v
+            let dx = point.x - center.x
+            let dy = point.y - center.y
+            sxx += dx * dx
+            syy += dy * dy
+            sxy += dx * dy
+        }
+        let rotation = 0.5 * atan2(2 * sxy, sxx - syy)
+        let cosR = cos(-rotation)
+        let sinR = sin(-rotation)
+
+        var suu: CGFloat = 0, suv: CGFloat = 0, svv: CGFloat = 0, su: CGFloat = 0, sv: CGFloat = 0
+        for point in points {
+            let dx = point.x - center.x
+            let dy = point.y - center.y
+            let u = dx * cosR - dy * sinR
+            let v = dx * sinR + dy * cosR
+            let uu = u * u
+            let vv = v * v
+            suu += uu * uu
+            suv += uu * vv
+            svv += vv * vv
+            su += uu
+            sv += vv
         }
 
         let determinant = suu * svv - suv * suv
@@ -692,16 +1106,14 @@ public struct ShapeRecognizer {
         let b = (sv * suu - su * suv) / determinant
         guard a > 0, b > 0 else { return nil }
 
-        let semiMajor = 1 / sqrt(a)
-        let semiMinor = 1 / sqrt(b)
-        guard semiMajor.isFinite, semiMinor.isFinite, semiMajor > 0, semiMinor > 0 else { return nil }
+        let rx = 1 / sqrt(a)
+        let ry = 1 / sqrt(b)
+        guard rx.isFinite, ry.isFinite, rx > 0, ry > 0 else { return nil }
 
-        return CGRect(
-            x: center.x - semiMajor,
-            y: center.y - semiMinor,
-            width: semiMajor * 2,
-            height: semiMinor * 2
-        )
+        // Near-circles stay unrotated so adjust/transform stay simple.
+        let aspect = max(rx, ry) / max(0.001, min(rx, ry))
+        let angle = aspect < 1.08 ? 0 : rotation
+        return (center, CGSize(width: rx, height: ry), angle)
     }
 
     /// Radial distance from each point to the fitted circle, in points.
@@ -710,18 +1122,23 @@ public struct ShapeRecognizer {
         return points.map { abs(Self.distance($0, center) - radius) }
     }
 
-    /// Approximate distance from each point to the ellipse outline, in points.
-    private func ellipseResiduals(_ points: [CGPoint], in box: CGRect) -> [CGFloat] {
-        let semiMajor = box.width / 2
-        let semiMinor = box.height / 2
-        guard semiMajor > 0, semiMinor > 0 else { return [.greatestFiniteMagnitude] }
-
-        let center = CGPoint(x: box.midX, y: box.midY)
-        let scale = sqrt(semiMajor * semiMinor)
+    /// Approximate distance from each point to a (possibly rotated) ellipse outline, in points.
+    private func ellipseResiduals(
+        _ points: [CGPoint],
+        center: CGPoint,
+        radii: CGSize,
+        rotation: CGFloat
+    ) -> [CGFloat] {
+        guard radii.width > 0, radii.height > 0 else { return [.greatestFiniteMagnitude] }
+        let scale = sqrt(radii.width * radii.height)
+        let cosR = cos(-rotation)
+        let sinR = sin(-rotation)
         return points.map { point in
-            let nx = (point.x - center.x) / semiMajor
-            let ny = (point.y - center.y) / semiMinor
-            return abs(hypot(nx, ny) - 1) * scale
+            let dx = point.x - center.x
+            let dy = point.y - center.y
+            let u = (dx * cosR - dy * sinR) / radii.width
+            let v = (dx * sinR + dy * cosR) / radii.height
+            return abs(hypot(u, v) - 1) * scale
         }
     }
 
@@ -739,6 +1156,139 @@ public struct ShapeRecognizer {
         }
     }
 
+    /// Square up near-rectangles and tidy near-regular triangles after segment fitting.
+    private func regularize(_ shape: RecognizedShape) -> RecognizedShape {
+        switch shape {
+        case let .polygon(corners) where corners.count == 4:
+            return regularizeQuadrilateral(corners)
+        case let .polygon(corners) where corners.count == 3:
+            return regularizeTriangle(corners)
+        default:
+            return shape
+        }
+    }
+
+    private func regularizeQuadrilateral(_ corners: [CGPoint]) -> RecognizedShape {
+        guard corners.count == 4 else { return .polygon(corners) }
+
+        let edges = (0..<4).map { index in
+            Self.distance(corners[index], corners[(index + 1) % 4])
+        }
+        let angles = (0..<4).map { index -> CGFloat in
+            let previous = corners[(index + 3) % 4]
+            let current = corners[index]
+            let next = corners[(index + 1) % 4]
+            return Self.turnAngle(previous, current, next)
+        }
+
+        let oppositeEqual =
+            abs(edges[0] - edges[2]) <= sideEqualityTolerance * max(edges[0], edges[2])
+            && abs(edges[1] - edges[3]) <= sideEqualityTolerance * max(edges[1], edges[3])
+        let rightAngles = angles.allSatisfy { abs($0 - 90) <= rightAngleTolerance }
+        guard oppositeEqual, rightAngles else { return .polygon(corners) }
+
+        let center = Self.centroid(of: corners)
+        let axis0 = atan2(corners[1].y - corners[0].y, corners[1].x - corners[0].x)
+        var width = (edges[0] + edges[2]) / 2
+        var height = (edges[1] + edges[3]) / 2
+
+        // Near-square: force equal sides so a hand-drawn square does not stay a stretched box.
+        if abs(width - height) <= sideEqualityTolerance * max(width, height) {
+            let side = (width + height) / 2
+            width = side
+            height = side
+        }
+
+        let halfW = width / 2
+        let halfH = height / 2
+
+        // Snap to axis-aligned rectangle when the frame is nearly horizontal/vertical.
+        let degrees = abs(axis0 * 180 / .pi)
+        let fromHorizontal = min(degrees.truncatingRemainder(dividingBy: 90), 90 - degrees.truncatingRemainder(dividingBy: 90))
+        if fromHorizontal <= axisSnapDegrees {
+            return .rectangle(
+                CGRect(x: center.x - halfW, y: center.y - halfH, width: width, height: height)
+            )
+        }
+
+        let cosR = cos(axis0)
+        let sinR = sin(axis0)
+        let local = [
+            CGPoint(x: -halfW, y: -halfH),
+            CGPoint(x: halfW, y: -halfH),
+            CGPoint(x: halfW, y: halfH),
+            CGPoint(x: -halfW, y: halfH)
+        ]
+        let world = local.map { point in
+            CGPoint(
+                x: center.x + point.x * cosR - point.y * sinR,
+                y: center.y + point.x * sinR + point.y * cosR
+            )
+        }
+        return .polygon(world)
+    }
+
+    private func regularizeTriangle(_ corners: [CGPoint]) -> RecognizedShape {
+        guard corners.count == 3 else { return .polygon(corners) }
+        let edges = [
+            Self.distance(corners[0], corners[1]),
+            Self.distance(corners[1], corners[2]),
+            Self.distance(corners[2], corners[0])
+        ]
+        let mean = edges.reduce(0, +) / 3
+        guard mean > 0 else { return .polygon(corners) }
+
+        // Near-equilateral: push vertices onto a circle around the centroid.
+        if edges.allSatisfy({ abs($0 - mean) <= sideEqualityTolerance * mean }) {
+            let center = Self.centroid(of: corners)
+            let radius = edges.reduce(0, +) / 6
+            let base = atan2(corners[0].y - center.y, corners[0].x - center.x)
+            let regular = (0..<3).map { index -> CGPoint in
+                let angle = base + CGFloat(index) * 2 * .pi / 3
+                return CGPoint(x: center.x + cos(angle) * radius, y: center.y + sin(angle) * radius)
+            }
+            return .polygon(regular)
+        }
+
+        // Near-isosceles: average the two matching legs so the apex sits cleanly.
+        if let pair = isoscelesPair(edges) {
+            let (a, b, baseIndex) = pair
+            let leg = (edges[a] + edges[b]) / 2
+            let apex = corners[(baseIndex + 2) % 3]
+            let left = corners[baseIndex]
+            let right = corners[(baseIndex + 1) % 3]
+            let baseMid = CGPoint(x: (left.x + right.x) / 2, y: (left.y + right.y) / 2)
+            let baseDir = CGPoint(x: right.x - left.x, y: right.y - left.y)
+            let baseLen = hypot(baseDir.x, baseDir.y)
+            guard baseLen > 1 else { return .polygon(corners) }
+            let nx = -baseDir.y / baseLen
+            let ny = baseDir.x / baseLen
+            let side = (apex.x - baseMid.x) * nx + (apex.y - baseMid.y) * ny >= 0 ? 1.0 : -1.0
+            let height = sqrt(max(0, leg * leg - (baseLen / 2) * (baseLen / 2)))
+            let cleanApex = CGPoint(
+                x: baseMid.x + nx * height * side,
+                y: baseMid.y + ny * height * side
+            )
+            return .polygon([left, right, cleanApex])
+        }
+
+        return .polygon(corners)
+    }
+
+    /// Returns the two equal-leg edge indices and the base-edge start corner index, if any.
+    private func isoscelesPair(_ edges: [CGFloat]) -> (Int, Int, Int)? {
+        guard edges.count == 3 else { return nil }
+        for base in 0..<3 {
+            let a = (base + 1) % 3
+            let b = (base + 2) % 3
+            let longer = max(edges[a], edges[b])
+            if abs(edges[a] - edges[b]) <= isoscelesTolerance * longer {
+                return (a, b, base)
+            }
+        }
+        return nil
+    }
+
     /// Mean and 90th-percentile of a residual set, in points.
     private static func summarize(_ residuals: [CGFloat]) -> (mean: CGFloat, spread: CGFloat) {
         guard !residuals.isEmpty else { return (.greatestFiniteMagnitude, .greatestFiniteMagnitude) }
@@ -749,6 +1299,49 @@ public struct ShapeRecognizer {
     }
 
     // MARK: - Geometry helpers
+
+    /// Evenly spaced samples along the polyline so stroke speed stops skewing every fit.
+    public static func resample(_ points: [CGPoint], spacing: CGFloat) -> [CGPoint] {
+        guard points.count >= 2, spacing > 0 else { return points }
+
+        var total: CGFloat = 0
+        var lengths: [CGFloat] = [0]
+        for index in 1..<points.count {
+            total += distance(points[index - 1], points[index])
+            lengths.append(total)
+        }
+        guard total >= spacing else { return points }
+
+        var result: [CGPoint] = [points[0]]
+        var target = spacing
+        var segment = 1
+        while target < total, segment < points.count {
+            while segment < points.count, lengths[segment] < target {
+                segment += 1
+            }
+            guard segment < points.count else { break }
+            let previous = lengths[segment - 1]
+            let next = lengths[segment]
+            let span = next - previous
+            let t = span > 0 ? (target - previous) / span : 0
+            let a = points[segment - 1]
+            let b = points[segment]
+            result.append(
+                CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t)
+            )
+            target += spacing
+        }
+        if let last = points.last, let previous = result.last, distance(previous, last) > spacing * 0.25 {
+            result.append(last)
+        } else if let last = points.last {
+            if result.isEmpty {
+                result.append(last)
+            } else {
+                result[result.count - 1] = last
+            }
+        }
+        return result
+    }
 
     /// How much of a full turn the stroke spans around `center`, in radians.
     public static func angularCoverage(_ points: [CGPoint], about center: CGPoint) -> CGFloat {

@@ -28,9 +28,34 @@ extension Stroke {
             return Self.distance(from: point, toPathThrough: corners, closed: true)
         case let .polyline(corners):
             return Self.distance(from: point, toPathThrough: corners, closed: false)
-        case let .ellipse(rect):
-            return Self.distance(from: point, toPathThrough: Self.samples(of: rect), closed: true)
+        case let .ellipse(center, radii, rotation):
+            return Self.distance(
+                from: point,
+                toPathThrough: Self.samples(center: center, radii: radii, rotation: rotation),
+                closed: true
+            )
         }
+    }
+
+    /// Shift the stroke (and any snapped shape) by `delta`. Preserves style and creation time.
+    public func translated(by delta: CGPoint) -> Stroke {
+        guard delta.x != 0 || delta.y != 0 else { return self }
+        let movedPoints = points.map { CGPoint(x: $0.x + delta.x, y: $0.y + delta.y) }
+        return Stroke(
+            points: movedPoints,
+            color: color,
+            width: width,
+            shape: shape?.translated(by: delta),
+            kind: kind,
+            text: text,
+            createdAt: createdAt
+        )
+    }
+
+    /// Pick radius used when selecting this stroke with the pointer.
+    public var pickRadius: CGFloat {
+        if kind == .text { return 0 }
+        return max(10, width)
     }
 
     static func distance(from point: CGPoint, toRect rect: CGRect) -> CGFloat {
@@ -51,20 +76,36 @@ extension Stroke {
         ]
     }
 
-    /// Polyline approximation of an ellipse, accurate enough for hit testing.
-    static func samples(of rect: CGRect, count: Int = 64) -> [CGPoint] {
-        guard count > 2 else { return [] }
-        let center = CGPoint(x: rect.midX, y: rect.midY)
-        let semiMajor = rect.width / 2
-        let semiMinor = rect.height / 2
+    /// Polyline approximation of a (possibly rotated) ellipse, accurate enough for hit testing.
+    static func samples(
+        center: CGPoint,
+        radii: CGSize,
+        rotation: CGFloat,
+        count: Int = 64
+    ) -> [CGPoint] {
+        guard count > 2, radii.width > 0, radii.height > 0 else { return [] }
+        let cosR = cos(rotation)
+        let sinR = sin(rotation)
 
         return (0..<count).map { step in
             let angle = CGFloat(step) / CGFloat(count) * 2 * .pi
+            let localX = cos(angle) * radii.width
+            let localY = sin(angle) * radii.height
             return CGPoint(
-                x: center.x + cos(angle) * semiMajor,
-                y: center.y + sin(angle) * semiMinor
+                x: center.x + localX * cosR - localY * sinR,
+                y: center.y + localX * sinR + localY * cosR
             )
         }
+    }
+
+    /// Axis-aligned convenience used by older call sites/tests.
+    static func samples(of rect: CGRect, count: Int = 64) -> [CGPoint] {
+        samples(
+            center: CGPoint(x: rect.midX, y: rect.midY),
+            radii: CGSize(width: rect.width / 2, height: rect.height / 2),
+            rotation: 0,
+            count: count
+        )
     }
 
     static func distance(from point: CGPoint, toPathThrough path: [CGPoint], closed: Bool) -> CGFloat {

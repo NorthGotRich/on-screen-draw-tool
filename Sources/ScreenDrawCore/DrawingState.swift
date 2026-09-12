@@ -68,6 +68,27 @@ public struct DrawingState {
         strokes.removeAll(where: shouldRemove)
     }
 
+    /// Topmost stroke under `point`, or nil if nothing is within pick range.
+    public func hitIndex(at point: CGPoint, radius: CGFloat? = nil) -> Int? {
+        for index in strokes.indices.reversed() {
+            let stroke = strokes[index]
+            let pick = radius ?? stroke.pickRadius
+            if stroke.distance(to: point) <= pick {
+                return index
+            }
+        }
+        return nil
+    }
+
+    /// Translate the stroke at `index` by `delta`. Returns false if the index is invalid.
+    @discardableResult
+    public mutating func moveStroke(at index: Int, by delta: CGPoint) -> Bool {
+        guard strokes.indices.contains(index) else { return false }
+        guard delta.x != 0 || delta.y != 0 else { return true }
+        strokes[index] = strokes[index].translated(by: delta)
+        return true
+    }
+
     /// Drops annotations older than `duration`. Returns how many were removed.
     @discardableResult
     public mutating func removeExpired(olderThan duration: TimeInterval, now: Date = Date()) -> Int {

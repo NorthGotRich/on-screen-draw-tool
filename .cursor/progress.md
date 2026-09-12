@@ -1,18 +1,21 @@
 # Progress
 
 ## Goal
-Push current Screen Draw work to GitHub and leave an Xcode project that opens cleanly.
+Middle-click (scroll wheel) selects a stroke; left-drag moves it; empty click / Esc deselects.
 
 ## Exit Condition
-- `main` is pushed to origin
-- `ScreenDraw.xcodeproj` is in the repo with a shared scheme
-- Signing team is left for you to set in Xcode
+- Select + drag works for freehand and snapped shapes
+- Hit test prefers topmost stroke
+- Tests green; `/Applications/ScreenDraw.app` matches build; README documents the gesture
 
 ## Current Plan
-- [x] Clean unused icon-catalog references from the Xcode project
-- [ ] Commit and push
+- [x] `Stroke.translated`, `DrawingState.hitIndex` / `moveStroke`
+- [x] DrawingView middle-click select, left-drag move, selection halo
+- [x] Tests, README, rebuild / install / relaunch
 
 ## Session Notes
-- Open `ScreenDraw.xcodeproj` in full Xcode, set Team, Archive for TestFlight.
-- `./build-app.sh` remains the daily local build.
+- Selection highlight: dashed white/black halo around selected stroke.
+- Selection cleared on undo, clear, erase, fade expiry, Esc, and empty click.
 
+## Prior (still true)
+- Triangle snap fallback; right-click undo fix; adjust UX; shape misclass fixes.
