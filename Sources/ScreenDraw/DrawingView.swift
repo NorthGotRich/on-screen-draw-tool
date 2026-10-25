@@ -76,6 +76,8 @@ final class DrawingView: NSView, NSTextFieldDelegate {
     }
     var onEscape: (() -> Void)?
     var onStrokesChanged: (() -> Void)?
+    /// Reports a failed hold-to-snap gesture so the app can provide feedback.
+    var onSnapFailed: (() -> Void)?
 
     var tool: DrawingTool = .pen {
         didSet {
@@ -101,6 +103,8 @@ final class DrawingView: NSView, NSTextFieldDelegate {
     private var previewArrow: (CGPoint, CGPoint)?
     private var holdTimer: Timer?
     private var fadeTimer: Timer?
+    private var failedHoldPulseTimer: Timer?
+    private var failedHoldPulseUntil: Date?
     private var pointer: CGPoint?
     private var trackingArea: NSTrackingArea?
     private var textField: NSTextField?
@@ -110,10 +114,13 @@ final class DrawingView: NSView, NSTextFieldDelegate {
     private var selectedStrokeIndex: Int?
     private var isDraggingSelection = false
     private var dragLastPoint: CGPoint?
+    private var dragStartStroke: Stroke?
+    private var hoverOverSelectedStroke = false
 
     private let eraserRadius: CGFloat = 22
     private let holdDuration: TimeInterval = 0.35
     private let morphDuration: TimeInterval = 0.15
+    private let failedHoldPulseDuration: TimeInterval = 0.2
 
     override var acceptsFirstResponder: Bool { true }
     var hasStrokes: Bool { !state.strokes.isEmpty }
@@ -169,10 +176,14 @@ final class DrawingView: NSView, NSTextFieldDelegate {
                 fade: 1
             )
         } else if !activePoints.isEmpty {
+            let pulsing = failedHoldPulseUntil.map { Date() < $0 } ?? false
+            let pulseColor: NSColor = pulsing
+                ? strokeColor.blended(withFraction: 0.55, of: .white) ?? strokeColor
+                : strokeColor
             render(
                 polyline(activePoints),
-                color: strokeColor,
-                width: strokeWidth,
+                color: pulseColor,
+                width: strokeWidth * (pulsing ? 1.15 : 1),
                 kind: tool == .highlighter ? .highlighter : .pen,
                 fade: 1
             )
@@ -185,10 +196,16 @@ final class DrawingView: NSView, NSTextFieldDelegate {
 
     override func resetCursorRects() {
         let cursor: NSCursor
-        switch tool {
-        case .eraser: cursor = .arrow
-        case .text: cursor = .iBeam
-        default: cursor = .crosshair
+        if isDraggingSelection {
+            cursor = .closedHand
+        } else if hoverOverSelectedStroke {
+            cursor = .openHand
+        } else {
+            switch tool {
+            case .eraser: cursor = .arrow
+            case .text: cursor = .iBeam
+            default: cursor = .crosshair
+            }
         }
         addCursorRect(bounds, cursor: cursor)
     }
@@ -209,11 +226,18 @@ final class DrawingView: NSView, NSTextFieldDelegate {
     }
 
     override func mouseMoved(with event: NSEvent) {
-        guard tool == .eraser else { return }
-        movePointer(to: location(for: event))
+        let point = location(for: event)
+        if tool == .eraser {
+            movePointer(to: point)
+        }
+        updateSelectionHover(at: point)
     }
 
     override func mouseExited(with event: NSEvent) {
+        if hoverOverSelectedStroke {
+            hoverOverSelectedStroke = false
+            window?.invalidateCursorRects(for: self)
+        }
         guard tool == .eraser, let pointer else { return }
         self.pointer = nil
         setNeedsDisplay(indicatorRect(around: pointer))
@@ -233,6 +257,8 @@ final class DrawingView: NSView, NSTextFieldDelegate {
            state.strokes[index].distance(to: point) <= state.strokes[index].pickRadius {
             isDraggingSelection = true
             dragLastPoint = point
+            dragStartStroke = state.strokes[index]
+            window?.invalidateCursorRects(for: self)
             needsDisplay = true
             return
         }
@@ -321,9 +347,16 @@ final class DrawingView: NSView, NSTextFieldDelegate {
 
     override func mouseUp(with event: NSEvent) {
         if isDraggingSelection {
+            if let index = selectedStrokeIndex, let previous = dragStartStroke {
+                state.commitMove(at: index, from: previous)
+            }
             isDraggingSelection = false
             dragLastPoint = nil
+            dragStartStroke = nil
+            updateSelectionHover(at: location(for: event))
+            window?.invalidateCursorRects(for: self)
             needsDisplay = true
+            onStrokesChanged?()
             return
         }
 
@@ -389,6 +422,7 @@ final class DrawingView: NSView, NSTextFieldDelegate {
         activePoints.removeAll(keepingCapacity: true)
         isDraggingSelection = false
         dragLastPoint = nil
+        dragStartStroke = nil
 
         let point = location(for: event)
         if let index = state.hitIndex(at: point) {
@@ -396,6 +430,8 @@ final class DrawingView: NSView, NSTextFieldDelegate {
         } else {
             selectedStrokeIndex = nil
         }
+        updateSelectionHover(at: point)
+        window?.invalidateCursorRects(for: self)
         needsDisplay = true
     }
 
@@ -636,7 +672,17 @@ final class DrawingView: NSView, NSTextFieldDelegate {
     private func enterAdjustingPhase() {
         holdTimer = nil
         guard isShapeSnappingEnabled, tool == .pen || tool == .highlighter else { return }
-        guard let shape = recognizer.recognize(activePoints) else { return }
+        let isInkTool = tool == .pen || tool == .highlighter
+        guard let shape = recognizer.recognize(activePoints) else {
+            if FailedHoldFeedback.shouldCue(
+                snapEnabled: isShapeSnappingEnabled,
+                isInkTool: isInkTool,
+                recognized: false
+            ) {
+                presentFailedHoldCue()
+            }
+            return
+        }
 
         let pivot = shape.pivot
         let pointer = activePoints.last ?? pivot
@@ -784,7 +830,48 @@ final class DrawingView: NSView, NSTextFieldDelegate {
         selectedStrokeIndex = nil
         isDraggingSelection = false
         dragLastPoint = nil
+        dragStartStroke = nil
+        if hoverOverSelectedStroke {
+            hoverOverSelectedStroke = false
+            window?.invalidateCursorRects(for: self)
+        }
         needsDisplay = true
+    }
+
+    private func updateSelectionHover(at point: CGPoint) {
+        let hovering: Bool
+        if let index = selectedStrokeIndex,
+           state.strokes.indices.contains(index),
+           state.strokes[index].distance(to: point) <= state.strokes[index].pickRadius {
+            hovering = true
+        } else {
+            hovering = false
+        }
+        guard hovering != hoverOverSelectedStroke else { return }
+        hoverOverSelectedStroke = hovering
+        window?.invalidateCursorRects(for: self)
+    }
+
+    private func presentFailedHoldCue() {
+        NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .now)
+        failedHoldPulseTimer?.invalidate()
+        failedHoldPulseUntil = Date().addingTimeInterval(failedHoldPulseDuration)
+        let timer = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] timer in
+            guard let self else {
+                timer.invalidate()
+                return
+            }
+            self.needsDisplay = true
+            if let until = self.failedHoldPulseUntil, Date() >= until {
+                self.failedHoldPulseUntil = nil
+                timer.invalidate()
+                self.failedHoldPulseTimer = nil
+            }
+        }
+        RunLoop.current.add(timer, forMode: .common)
+        failedHoldPulseTimer = timer
+        needsDisplay = true
+        onSnapFailed?()
     }
 
     private func drawSelectionHighlight(for stroke: Stroke, fade: CGFloat) {

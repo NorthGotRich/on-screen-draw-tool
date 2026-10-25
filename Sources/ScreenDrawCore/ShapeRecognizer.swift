@@ -34,7 +34,7 @@ public func arrowheadPoints(from: CGPoint, to: CGPoint, width: CGFloat) -> (CGPo
     )
 }
 
-/// Infers clean shapes from freehand input, in the spirit of GoodNotes' hold-to-snap gesture.
+/// Infers clean geometric shapes from freehand input.
 ///
 /// Lines use a total-least-squares (PCA) fit rather than the endpoint chord, so a sloppy start or
 /// a hook when lifting no longer skews the result. Circles use an algebraic fit refined by

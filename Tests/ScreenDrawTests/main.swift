@@ -249,7 +249,7 @@ func testOvalStaysAnOval() {
         )
     }
 
-    guard case let .ellipse(center, radii, _)? = ShapeRecognizer.default.recognize(points) else {
+    guard case let .ellipse(_, radii, _)? = ShapeRecognizer.default.recognize(points) else {
         failures.append("an oval stroke should be recognized as an ellipse")
         return
     }
@@ -660,7 +660,7 @@ func testEraserRemovesOnlyNearbyStrokes() {
     expect(state.strokes.count == 1, "erasing empty space should leave the canvas untouched")
 }
 
-// MARK: - Open multi-segment straightening (new tests)
+// MARK: - Open multi-segment straightening
 
 /// Samples a run of corner points into a dense, slightly wobbly stroke.
 func strokePath(through corners: [CGPoint], perSegment: Int = 30, wobble: CGFloat = 1.5) -> [CGPoint] {
@@ -736,7 +736,7 @@ func testNearlyStraightStrokeStaysALine() {
     expect(false, "a nearly straight stroke should stay a single line, not split at a corner")
 }
 
-// MARK: - Circle accuracy (new tests)
+// MARK: - Circle accuracy
 
 func testNearlyClosedCircleStillSnaps() {
     // 320° of a circle: closes visually but leaves a real endpoint gap.
@@ -819,7 +819,7 @@ func testEraserHitsASnappedPolyline() {
     )
 }
 
-// MARK: - Sensitivity to sloppier input (new tests)
+// MARK: - Sensitivity to imprecise input
 
 /// Samples a closed regular polygon with the given number of sides.
 func regularPolygon(sides: Int, radius: CGFloat, center: CGPoint = CGPoint(x: 300, y: 300)) -> [CGPoint] {
@@ -859,7 +859,7 @@ func testSloppyOvalStillSnaps() {
         )
     }
 
-    guard case let .ellipse(center, radii, _)? = ShapeRecognizer.default.recognize(points) else {
+    guard case let .ellipse(_, radii, _)? = ShapeRecognizer.default.recognize(points) else {
         expect(false, "a wobbly oval should snap")
         return
     }
@@ -923,7 +923,7 @@ func testShallowBendIsKeptAsTwoSegments() {
     }
 }
 
-// MARK: - Guards against over-eager snapping (new tests)
+// MARK: - Guards against over-eager snapping
 
 func testWavyLineIsNotStraightened() {
     // A deliberate wave: curved everywhere, so it must stay freehand.
@@ -1042,7 +1042,7 @@ func testFadeRemovesOnlyOldStrokes() {
     expect(state.strokes[0].color == .systemBlue, "the remaining stroke should be the new one")
 }
 
-// MARK: - GoodNotes pass: transform, resample, rotated fits, endpoint snap
+// MARK: - Transform, resampling, rotated fits, and endpoint snapping
 
 func testShapeTransformScalesAndRotatesALine() {
     let shape = RecognizedShape.line(from: CGPoint(x: 0, y: 100), to: CGPoint(x: 200, y: 100))
@@ -1065,6 +1065,113 @@ func testShapeTransformScalesAndRotatesALine() {
 func testCommitPolicyRequiresAdjustingPhase() {
     expect(StrokeCommitPolicy.shouldCommitShape(phase: .drawing) == false, "drawing phase must stay freehand")
     expect(StrokeCommitPolicy.shouldCommitShape(phase: .adjusting) == true, "adjusting phase commits the shape")
+}
+
+func testFailedHoldFeedbackOnlyWhenSnapMisses() {
+    expect(
+        FailedHoldFeedback.shouldCue(snapEnabled: true, isInkTool: true, recognized: false),
+        "failed hold with snap on should cue"
+    )
+    expect(
+        FailedHoldFeedback.shouldCue(snapEnabled: true, isInkTool: true, recognized: true) == false,
+        "successful recognize should not cue"
+    )
+    expect(
+        FailedHoldFeedback.shouldCue(snapEnabled: false, isInkTool: true, recognized: false) == false,
+        "snap off should not cue"
+    )
+    expect(
+        FailedHoldFeedback.shouldCue(snapEnabled: true, isInkTool: false, recognized: false) == false,
+        "non-ink tools should not cue"
+    )
+}
+
+func testUndoRemovesAddedStroke() {
+    var state = DrawingState()
+    state.add(
+        Stroke(
+            points: [CGPoint(x: 0, y: 0), CGPoint(x: 10, y: 0)],
+            color: .systemRed,
+            width: 4
+        )
+    )
+    expect(state.strokes.count == 1, "add should append one stroke")
+    state.undo()
+    expect(state.strokes.isEmpty, "undo after add should remove the stroke")
+}
+
+func testUndoRestoresMovedStroke() {
+    var state = DrawingState()
+    let original = Stroke(
+        points: [CGPoint(x: 0, y: 0), CGPoint(x: 40, y: 0)],
+        color: .systemBlue,
+        width: 4,
+        shape: .line(from: CGPoint(x: 0, y: 0), to: CGPoint(x: 40, y: 0))
+    )
+    state.add(original)
+    let beforeMove = state.strokes[0]
+    expect(state.moveStroke(at: 0, by: CGPoint(x: 0, y: 25)), "move should succeed")
+    state.commitMove(at: 0, from: beforeMove)
+    guard case let .line(_, to)? = state.strokes[0].shape else {
+        expect(false, "moved stroke should keep a line")
+        return
+    }
+    expect(abs(to.y - 25) < 0.01, "shape should sit at new y")
+    state.undo()
+    guard case let .line(from, restoredTo)? = state.strokes[0].shape else {
+        expect(false, "undo should restore a line")
+        return
+    }
+    expect(abs(from.y) < 0.01 && abs(restoredTo.y) < 0.01, "undo move should restore original geometry")
+    expect(state.strokes.count == 1, "undo move must not remove the stroke")
+}
+
+func testCommitMoveNoopsWhenUnchanged() {
+    var state = DrawingState()
+    let stroke = Stroke(
+        points: [CGPoint(x: 1, y: 1), CGPoint(x: 2, y: 1)],
+        color: .systemRed,
+        width: 3
+    )
+    state.add(stroke)
+    let before = state.strokes[0]
+    state.commitMove(at: 0, from: before)
+    expect(state.undoStack.count == 1, "unchanged move should not push a second undo entry")
+    state.undo()
+    expect(state.strokes.isEmpty, "only the add command should remain to undo")
+}
+
+func testScribbleDoesNotSnapToTriangle() {
+    // Dense noisy scribble inside a small region — should stay freehand, not a triangle.
+    var jitter = Jitter(seed: 909)
+    let points = (0..<80).map { step -> CGPoint in
+        let t = CGFloat(step) / 80
+        return CGPoint(
+            x: 200 + cos(t * 14) * 18 + jitter.next(4),
+            y: 200 + sin(t * 11) * 18 + jitter.next(4)
+        )
+    }
+    let result = ShapeRecognizer.default.recognize(points)
+    if case .polygon? = result {
+        expect(false, "a tight scribble must not become a triangle/polygon")
+    }
+}
+
+func testBoxWithStrongCornersBeatsSoftCircle() {
+    // Four clear sides with corner pauses — must remain a rectangle, not an ellipse.
+    let corners = [
+        CGPoint(x: 100, y: 100),
+        CGPoint(x: 280, y: 100),
+        CGPoint(x: 280, y: 250),
+        CGPoint(x: 100, y: 250),
+        CGPoint(x: 100, y: 108)
+    ]
+    switch ShapeRecognizer.default.recognize(strokePath(through: corners, wobble: 2.5)) {
+    case .rectangle?, .polygon?:
+        break
+    case let other:
+        expect(false, "cornered box should not become \(String(describing: other))")
+    }
 }
 
 func testResampleIsSparseDenseInvariantForACircle() {
@@ -1249,6 +1356,12 @@ testTextStrokeIsHittableInItsFrame()
 testFadeRemovesOnlyOldStrokes()
 testShapeTransformScalesAndRotatesALine()
 testCommitPolicyRequiresAdjustingPhase()
+testFailedHoldFeedbackOnlyWhenSnapMisses()
+testUndoRemovesAddedStroke()
+testUndoRestoresMovedStroke()
+testCommitMoveNoopsWhenUnchanged()
+testScribbleDoesNotSnapToTriangle()
+testBoxWithStrongCornersBeatsSoftCircle()
 testResampleIsSparseDenseInvariantForACircle()
 testRotatedEllipseIsRecognized()
 testNearSquareRegularizesToRightAngles()

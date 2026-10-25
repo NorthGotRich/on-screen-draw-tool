@@ -1,0 +1,95 @@
+---
+description: Speak technical Jarvis briefings 5s after the written reply appears
+alwaysApply: true
+---
+
+# Voice feedback — spoken development summaries
+
+## Timing + playback (important)
+Voicebox `/speak` often **generates** a WAV but does **not** reliably play through macOS speakers when called from Cursor.
+Always finish with **`afplay`** on the generated file.
+
+Cursor shows final chat text **after** tool calls finish, so do **not** call `voicebox_speak` MCP for normal briefings.
+As the **last** tool call, schedule a detached job: wait **5s**, generate, then `afplay`.
+
+```bash
+python3 - <<'PY'
+import json, subprocess, textwrap
+briefing = """BRIEFING_HERE"""
+payload = json.dumps({
+    "text": briefing,
+    "profile": "Jarvis",
+    "engine": "kokoro",
+    "personality": False,
+})
+script = textwrap.dedent(f'''
+import json, time, urllib.request, os, subprocess
+from pathlib import Path
+time.sleep(5)
+body = {payload!r}
+req = urllib.request.Request(
+    "http://127.0.0.1:17493/speak",
+    data=body.encode(),
+    headers={{
+        "Content-Type": "application/json",
+        "X-Voicebox-Client-Id": "cursor",
+    }},
+    method="POST",
+)
+with urllib.request.urlopen(req, timeout=120) as r:
+    gen = json.loads(r.read().decode())
+gid = gen["id"]
+wav = Path.home() / "Library/Application Support/sh.voicebox.app/generations" / f"{{gid}}.wav"
+for _ in range(60):
+    if wav.exists() and wav.stat().st_size > 1000:
+        break
+    time.sleep(0.25)
+open("/tmp/jarvis-delay-speak.log","w").write(json.dumps({{"id": gid, "wav": str(wav), "size": wav.stat().st_size if wav.exists() else 0}}))
+if wav.exists():
+    subprocess.run(["afplay", "-v", "1", str(wav)], check=False)
+''')
+subprocess.Popen(
+    ["python3", "-c", script],
+    start_new_session=True,
+    stdout=subprocess.DEVNULL,
+    stderr=subprocess.DEVNULL,
+)
+print("jarvis_delayed_5s_afplay")
+PY
+```
+
+- Delay: **5 seconds** after the reply appears
+- Playback: **`afplay`** (required)
+- `personality: false` by default for reliability (set true only if user wants character rewrite and Whisper/LLM stack is healthy)
+- Use `required_permissions: ["all"]`
+- Keep Voicebox running at `http://127.0.0.1:17493`
+
+## Speak when (significant)
+- Coding changes that affect behavior, UI, build, or tests
+- Investigations / bugs / regressions with a conclusion
+- Substantive architecture, how-to, or tradeoff answers
+- Blockers or questions that need the user’s decision
+- User asks to “summarize aloud” / “read that” / “speak the summary”
+
+## Do not speak when (noise)
+- Tiny acknowledgements
+- Mid-tooling status with no outcome yet
+- User said “quiet” / “don’t speak”
+- Pure file listings with no analysis
+
+## What the spoken summary must contain
+Give a **concise technical briefing** — personable Jarvis tone, but substantive enough that the user understands what the agent did and why.
+
+About **4–6 short sentences**, covering as relevant:
+1. **Outcome** — what changed or what conclusion you reached
+2. **Mechanism** — briefly why it worked / broke (root cause, not a code dump)
+3. **Impact** — what this means for the app or workflow
+4. **Direction** — concrete next step, or that you’re ready to continue
+
+Rules:
+- Be a little technical in plain language
+- Stay concise: no file paths, no stack traces, no reading the full chat
+- Prefer root-cause + designation over “I updated some files”
+
+## Chat text
+Always keep a full written reply. Speech is the delayed technical companion briefing.

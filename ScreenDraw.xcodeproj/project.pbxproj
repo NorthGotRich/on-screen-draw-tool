@@ -14,6 +14,7 @@
 		AA0000000000000000000104 /* DrawingState.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000020 /* DrawingState.swift */; };
 		AA0000000000000000000105 /* ShapeRecognizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000021 /* ShapeRecognizer.swift */; };
 		AA0000000000000000000106 /* StrokeGeometry.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000022 /* StrokeGeometry.swift */; };
+		AA0000000000000000000114 /* ShapeTransform.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000023 /* ShapeTransform.swift */; };
 		AA0000000000000000000107 /* AppIcon.icns in Resources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000031 /* AppIcon.icns */; };
 		AA0000000000000000000113 /* ScreenDraw.icns in Resources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000037 /* ScreenDraw.icns */; };
 		AA0000000000000000000108 /* MenuBarPencil.png in Resources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000032 /* MenuBarPencil.png */; };
@@ -29,6 +30,7 @@
 		AA0000000000000000000020 /* DrawingState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DrawingState.swift; sourceTree = "<group>"; };
 		AA0000000000000000000021 /* ShapeRecognizer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShapeRecognizer.swift; sourceTree = "<group>"; };
 		AA0000000000000000000022 /* StrokeGeometry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StrokeGeometry.swift; sourceTree = "<group>"; };
+		AA0000000000000000000023 /* ShapeTransform.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShapeTransform.swift; sourceTree = "<group>"; };
 		AA0000000000000000000030 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		AA0000000000000000000031 /* AppIcon.icns */ = {isa = PBXFileReference; lastKnownFileType = image.icns; path = AppIcon.icns; sourceTree = "<group>"; };
 		AA0000000000000000000037 /* ScreenDraw.icns */ = {isa = PBXFileReference; lastKnownFileType = image.icns; path = ScreenDraw.icns; sourceTree = "<group>"; };
@@ -66,6 +68,7 @@
 				AA0000000000000000000020 /* DrawingState.swift */,
 				AA0000000000000000000021 /* ShapeRecognizer.swift */,
 				AA0000000000000000000022 /* StrokeGeometry.swift */,
+				AA0000000000000000000023 /* ShapeTransform.swift */,
 			);
 			path = ScreenDrawCore;
 			sourceTree = "<group>";
@@ -184,6 +187,7 @@
 				AA0000000000000000000104 /* DrawingState.swift in Sources */,
 				AA0000000000000000000105 /* ShapeRecognizer.swift in Sources */,
 				AA0000000000000000000106 /* StrokeGeometry.swift in Sources */,
+				AA0000000000000000000114 /* ShapeTransform.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

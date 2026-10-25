@@ -472,6 +472,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         drawingView.onStrokesChanged = { [weak self] in
             self?.syncInterface()
         }
+        drawingView.onSnapFailed = { [weak self] in
+            self?.flashSnapFailedStatus()
+        }
 
         overlay = DrawingPanel(
             contentRect: NSRect(x: 0, y: 0, width: 100, height: 100),
@@ -580,7 +583,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
 
         snapButton = iconButton(
             symbol: "square.on.circle",
-            tooltip: "Shape snapping — draw a line, circle, or box and release; it cleans up",
+            tooltip: "Shape snapping — pause at the end of a stroke to clean it up",
             action: #selector(toggleShapeSnapping)
         )
         snapButton.setButtonType(.pushOnPushOff)
@@ -677,7 +680,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         )
         toolbar.isOpaque = false
         toolbar.backgroundColor = .clear
-        toolbar.hasShadow = true
+        // A native panel shadow follows the transparent rectangular window,
+        // not the rounded visual-effect view, which creates visible edge fringes.
+        toolbar.hasShadow = false
         toolbar.isFloatingPanel = true
         toolbar.hidesOnDeactivate = false
         toolbar.isReleasedWhenClosed = false
@@ -1122,6 +1127,13 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
             statusItem?.button?.title = "Press key"
         } else {
             statusItem?.button?.title = drawingMode ? "Drawing" : "Draw"
+        }
+    }
+
+    private func flashSnapFailedStatus() {
+        statusItem?.button?.title = "Couldn't snap"
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.1) { [weak self] in
+            self?.syncInterface()
         }
     }
 

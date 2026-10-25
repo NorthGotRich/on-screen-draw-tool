@@ -195,12 +195,16 @@ public enum EndpointSnap {
         return points
     }
 
-    public static func snap(_ shape: RecognizedShape, onto strokes: [Stroke], threshold: CGFloat = defaultThreshold) -> RecognizedShape {
+    public static func snap(
+        _ shape: RecognizedShape,
+        onto strokes: [Stroke],
+        threshold: CGFloat = defaultThreshold
+    ) -> RecognizedShape {
         shape.snappingEndpoints(to: anchors(in: strokes), threshold: threshold)
     }
 }
 
-/// Pure commit policy for the GoodNotes hold loop (testable without AppKit event delivery).
+/// Tracks whether a stroke is still freehand or is being adjusted as a recognized shape.
 public enum StrokeSnapPhase: Equatable {
     case drawing
     case adjusting
@@ -212,7 +216,14 @@ public enum StrokeCommitPolicy {
     }
 }
 
-/// Right-click undo decisions (testable without AppKit).
+/// Determines whether a failed hold-to-snap gesture should provide feedback.
+public enum FailedHoldFeedback {
+    public static func shouldCue(snapEnabled: Bool, isInkTool: Bool, recognized: Bool) -> Bool {
+        snapEnabled && isInkTool && !recognized
+    }
+}
+
+/// Result of interpreting a right-click gesture.
 public enum RightClickUndoAction: Equatable {
     case cancelInProgress
     case undoLast
@@ -243,7 +254,7 @@ public enum RightClickUndoPolicy {
     }
 }
 
-/// Hold-to-adjust scaling / rotation / near-pivot move (pure helpers).
+/// Geometry used while moving, scaling, and rotating a recognized shape.
 public enum ShapeAdjustMath {
     public static let minStartDistance: CGFloat = 24
     public static let moveZoneFraction: CGFloat = 0.20

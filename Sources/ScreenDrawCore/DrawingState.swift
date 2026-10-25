@@ -46,26 +46,67 @@ public struct Stroke {
     }
 }
 
+/// Undoable edits. Phase 1 covers add + move; erase/clear wipe the stack.
+public enum DrawingUndoCommand: Equatable {
+    case add
+    case move(index: Int, previous: Stroke)
+}
+
+extension Stroke: Equatable {
+    public static func == (lhs: Stroke, rhs: Stroke) -> Bool {
+        lhs.points == rhs.points
+            && lhs.color.isEqual(rhs.color)
+            && lhs.width == rhs.width
+            && lhs.shape == rhs.shape
+            && lhs.kind == rhs.kind
+            && lhs.text == rhs.text
+            && abs(lhs.createdAt.timeIntervalSince(rhs.createdAt)) < 0.001
+    }
+}
+
 public struct DrawingState {
     public private(set) var strokes: [Stroke] = []
+    public private(set) var undoStack: [DrawingUndoCommand] = []
 
     public init() {}
 
     public mutating func add(_ stroke: Stroke) {
         strokes.append(stroke)
+        undoStack.append(.add)
     }
 
     public mutating func undo() {
-        guard !strokes.isEmpty else { return }
-        strokes.removeLast()
+        guard let command = undoStack.popLast() else { return }
+        switch command {
+        case .add:
+            guard !strokes.isEmpty else { return }
+            strokes.removeLast()
+        case let .move(index, previous):
+            guard strokes.indices.contains(index) else { return }
+            strokes[index] = previous
+        }
+    }
+
+    /// Records one move undo entry after a whole-drag gesture (not per sample).
+    public mutating func commitMove(at index: Int, from previous: Stroke) {
+        guard strokes.indices.contains(index) else { return }
+        let current = strokes[index]
+        guard current != previous else { return }
+        undoStack.append(.move(index: index, previous: previous))
     }
 
     public mutating func clear() {
         strokes.removeAll()
+        undoStack.removeAll()
     }
 
     public mutating func removeStrokes(where shouldRemove: (Stroke) -> Bool) {
+        let before = strokes.count
         strokes.removeAll(where: shouldRemove)
+        if strokes.count != before {
+            // Indices in move commands may be invalid after removals.
+            undoStack.removeAll()
+        }
     }
 
     /// Topmost stroke under `point`, or nil if nothing is within pick range.
@@ -94,6 +135,10 @@ public struct DrawingState {
     public mutating func removeExpired(olderThan duration: TimeInterval, now: Date = Date()) -> Int {
         let before = strokes.count
         strokes.removeAll { now.timeIntervalSince($0.createdAt) >= duration }
-        return before - strokes.count
+        let removed = before - strokes.count
+        if removed > 0 {
+            undoStack.removeAll()
+        }
+        return removed
     }
 }

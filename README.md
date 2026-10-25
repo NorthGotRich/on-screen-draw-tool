@@ -61,3 +61,7 @@ Click with the **text** tool to type a label. Drag with the **arrow** tool to pl
 ## Privacy
 
 Screen Draw never asks for Screen Recording or Accessibility. Exported PNGs contain only your marks, not a screenshot. Launch at Login is optional and off until you turn it on.
+
+## Project report
+
+For architecture, recent changes, and an improvements roadmap, see [docs/ScreenDraw-Project-Report.md](docs/ScreenDraw-Project-Report.md).
